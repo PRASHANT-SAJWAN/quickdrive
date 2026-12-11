@@ -29,7 +29,7 @@ function noiseTex(base, spread, repeat) {
 export class Cockpit {
   constructor(renderer, camera) {
     this.renderer = renderer; this.camera = camera;
-    this.frame = 0; this.cracks = []; this.smear = 0; this.smearBlobs = []; this.glassDirty = true;
+    this.frame = 0; this.cracks = []; this.smear = 0; this.smearBlobs = []; this.splats = []; this.glassDirty = true;
     camera.layers.enable(INSIDE);
     const car = this.group = new THREE.Group();
     const add = (geo, mat, x, y, z, rx = 0, ry = 0, rz = 0, parent = car) => {
@@ -200,7 +200,21 @@ export class Cockpit {
     if (this.cracks.length > 14) this.cracks.shift();
     this.glassDirty = true;
   }
-  clearGlass() { this.cracks = []; this.smear = 0; this.glassDirty = true; }
+  clearGlass() { this.cracks = []; this.smear = 0; this.splats = []; this.glassDirty = true; }
+  /* A bird dropping: a small splat somewhere on the glass, with a few specks and a drip or two. */
+  addSplat() {
+    const seed = Math.floor(Math.random() * 1e9);
+    this.splats.push({ x: 0.08 + Math.random() * 0.84, y: 0.15 + Math.random() * 0.65, r: 11 + Math.random() * 14, seed, wiped: 0 });
+    if (this.splats.length > 6) this.splats.shift();
+    this.glassDirty = true;
+  }
+  /* One wiper sweep over the splats: they smear into streaks, then go after a few sweeps. */
+  wipeSplats() {
+    if (!this.splats.length) return;
+    for (const sp of this.splats) sp.wiped++;
+    this.splats = this.splats.filter(sp => sp.wiped < 4);
+    this.glassDirty = true;
+  }
   setSmear(level) {
     if (level > this.smear + 0.05) {
       this.smearBlobs = Array.from({ length: 70 }, () => ({ x: Math.random(), y: 0.1 + Math.random() * 0.85, r: 12 + Math.random() * 46, a: 0.35 + Math.random() * 0.5 }));
@@ -230,6 +244,34 @@ export class Cockpit {
       x.strokeStyle = 'rgba(235,245,255,0.35)';
       for (let ring = 1; ring <= 2; ring++) { x.beginPath(); x.ellipse(cx, cy, c.size * 0.25 * ring, c.size * 0.15 * ring, 0, 0, Math.PI * 2); x.stroke(); }
       x.fillStyle = 'rgba(255,255,255,0.6)'; x.beginPath(); x.arc(cx, cy, 3, 0, Math.PI * 2); x.fill();
+    }
+    for (const sp of this.splats) {
+      let seed = sp.seed;
+      const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+      const cx = sp.x * w, cy = sp.y * h, r = sp.r;
+      if (sp.wiped) {
+        // Smeared by the wipers: a faint arc-shaped streak that fades with each sweep.
+        const a = 0.5 / sp.wiped;
+        x.save(); x.translate(cx, cy); x.rotate(-0.25 + rnd() * 0.5);
+        const g2 = x.createLinearGradient(-r * 3, 0, r * 3, 0);
+        g2.addColorStop(0, 'rgba(235,232,215,0)'); g2.addColorStop(0.5, `rgba(235,232,215,${a})`); g2.addColorStop(1, 'rgba(235,232,215,0)');
+        x.fillStyle = g2; x.beginPath(); x.ellipse(0, 0, r * 3.2, r * 0.55, 0, 0, Math.PI * 2); x.fill(); x.restore();
+        continue;
+      }
+      // Main blob: an irregular round shape.
+      x.fillStyle = 'rgba(244,242,230,0.95)'; x.beginPath();
+      for (let i = 0; i <= 14; i++) { const ang = (i / 14) * Math.PI * 2, rr = r * (0.7 + rnd() * 0.45); x.lineTo(cx + Math.cos(ang) * rr, cy + Math.sin(ang) * rr * 0.8); }
+      x.fill();
+      // Darker middle and specks.
+      x.fillStyle = 'rgba(95,100,80,0.75)'; x.beginPath(); x.ellipse(cx + (rnd() - 0.5) * r * 0.4, cy + (rnd() - 0.5) * r * 0.3, r * 0.32, r * 0.24, rnd(), 0, Math.PI * 2); x.fill();
+      x.fillStyle = 'rgba(244,242,230,0.9)';
+      for (let i = 0; i < 7; i++) { const ang = rnd() * Math.PI * 2, d = r * (1.1 + rnd() * 0.9); x.beginPath(); x.arc(cx + Math.cos(ang) * d, cy + Math.sin(ang) * d * 0.8, 1 + rnd() * 3, 0, Math.PI * 2); x.fill(); }
+      // Drips running down the glass.
+      const drips = 1 + Math.floor(rnd() * 2);
+      for (let i = 0; i < drips; i++) {
+        const dx = cx + (rnd() - 0.5) * r, len = r * (0.8 + rnd() * 1.6), wdt = 2 + rnd() * 3;
+        x.fillRect(dx - wdt / 2, cy, wdt, len); x.beginPath(); x.arc(dx, cy + len, wdt * 0.8, 0, Math.PI * 2); x.fill();
+      }
     }
     if (this.smear > 0.01) {
       for (const b of this.smearBlobs) {

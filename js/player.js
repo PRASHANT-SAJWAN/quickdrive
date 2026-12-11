@@ -17,6 +17,10 @@ const GRIP = 22;                  // tyre grip: maximum sideways acceleration (m
 const ACCEL = 18;
 const RESTITUTION = 0.3;
 const REVERSE_MAX = 12.5, REVERSE_ACCEL = 7;   // m/s, m/s²
+const DRAFT_RANGE = 32;           // metres behind a vehicle where its wake helps
+const DRAFT_TOP = 0.13;           // full slipstream raises top speed by 13%
+const DRAFT_PULL = 0.6;           // and acceleration by 60%
+const WAKE = [1, 1.15, 1.5];      // how big a hole each vehicle type punches in the air: car, van, truck
 const MASS = { player: 1.4, 0: 1.3, 1: 2.0, 2: 8.0 };   // tonnes: player, car, van, truck
 const HL = PLAYER_BOX.len / 2, HW = PLAYER_BOX.wid / 2;
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
@@ -25,7 +29,7 @@ const wrap = a => Math.atan2(Math.sin(a), Math.cos(a));
 export function newPlayer(trk, spawn) {
   return { s: spawn ? spawn.s : 0, x: spawn ? spawn.x : trk.startX, vs: 0, vx: 0, vf: 0, v: 0, psi: 0, r: 0, yaw: 0, steer: 0, slip: 0,
     alive: true, finished: false, ft: 0, crashT: 0, scrape: 0, nearMisses: 0, close: new Map(), passing: new Map(), topSpeed: 0,
-    hp: MAX_HP, lastHit: -9, hitPower: 0, contacts: new Map(), hits: 0, wreck: '', stun: 0 };
+    hp: MAX_HP, lastHit: -9, hitPower: 0, contacts: new Map(), hits: 0, wreck: '', stun: 0, draft: 0, braking: false, reversing: false };
 }
 
 function damageFor(impact, repeat) {
@@ -84,14 +88,17 @@ export function stepPlayer(p, inp, trk, t, dt, ev, ctx = {}) {
   // Engine and brakes act along the car.
   // Brake slows you down; keep holding it once stopped and the car reverses (up to 45 km/h).
   // Gas while rolling backwards brakes first, then drives forward.
+  // Slipstream (p.draft, 0..1) cuts drag: more pull and a higher top speed while tucked in behind traffic or players.
+  const vTop = vmax * (1 + DRAFT_TOP * p.draft), pull = ACCEL * (1 + DRAFT_PULL * p.draft);
   if (gas > 0 && vf < -0.3) vf += Math.min(-vf, gas * 26 * dt);
-  else if (gas > 0 && vf < vmax) vf += gas * ACCEL * (1 - Math.max(0, vf / vmax) ** 2) * dt;
+  else if (gas > 0 && vf < vTop) vf += gas * pull * (1 - Math.max(0, vf / vTop) ** 2) * dt;
   else if (!(brake > 0 && vf <= 0.3)) vf -= Math.sign(vf) * Math.min(Math.abs(vf), (1.5 + Math.abs(vf) * 0.02) * dt);
   if (brake > 0) {
     if (vf > 0.3) vf -= Math.min(vf, brake * 26 * dt);
     else if (!(gas > 0)) vf = Math.max(-REVERSE_MAX, vf - brake * REVERSE_ACCEL * (1 - Math.max(0, -vf / REVERSE_MAX) ** 2) * dt);
   }
   p.reversing = vf < -0.3;
+  p.braking = brake > 0 && vf > 0.3;
   if (p.finished) vf = Math.max(vf, 18);
 
   // Steering: the wheel angle shrinks with speed; grip caps the turn rate. Yaw follows quickly unless sliding.
@@ -144,12 +151,12 @@ export function stepPlayer(p, inp, trk, t, dt, ev, ctx = {}) {
 
   // Every body that could touch us this step.
   const bodies = [];
-  trk.forEachNear(t, p.s - 25, p.s + 25, (lane, idx, cs) => {
+  trk.forEachNear(t, p.s - 25, p.s + DRAFT_RANGE + 8, (lane, idx, cs, q) => {
     const key = lane.i * 100000 + idx;
     if (ctx.knocks && ctx.knocks.has(key)) return;
     const ty = lane.type[idx], veh = VEHICLES[ty];
-    bodies.push({ kind: 'traffic', key, lane, idx, type: ty, col: lane.col[idx], s: cs, x: lane.x + lane.off[idx], psi: lane.dir > 0 ? 0 : Math.PI,
-      vs: lane.dir * lane.v, vx: 0, r: 0, hl: veh.len / 2 * 0.97, hw: veh.wid / 2 * 0.95, m: MASS[ty], dir: lane.dir });
+    bodies.push({ kind: 'traffic', key, lane, idx, type: ty, col: lane.col[idx], s: cs, x: q.x, psi: q.psi,
+      vs: q.vs, vx: q.vx, r: 0, hl: veh.len / 2 * 0.97, hw: veh.wid / 2 * 0.95, m: MASS[ty], dir: lane.dir, wake: WAKE[ty] });
   });
   if (ctx.knocks) ctx.knocks.forEachNear(t, p.s - 25, p.s + 25, trk, (e, q) => {
     const veh = VEHICLES[e.type];
@@ -157,15 +164,22 @@ export function stepPlayer(p, inp, trk, t, dt, ev, ctx = {}) {
       hl: veh.len / 2 * 0.97, hw: veh.wid / 2 * 0.95, m: MASS[e.type], dir: e.dir });
   });
   for (const o of ctx.others || []) {
-    if (Math.abs(o.s - p.s) > 25) continue;
-    bodies.push({ kind: 'player', key: 'p:' + o.key, s: o.s, x: o.x, psi: o.psi || 0, vs: o.vs || 0, vx: o.vx || 0, r: 0, hl: HL, hw: HW, m: MASS.player });
+    if (o.s - p.s > DRAFT_RANGE + 8 || p.s - o.s > 25) continue;
+    bodies.push({ kind: 'player', key: 'p:' + o.key, s: o.s, x: o.x, psi: o.psi || 0, vs: o.vs || 0, vx: o.vx || 0, r: 0, hl: HL, hw: HW, m: MASS.player, wake: 1 });
   }
 
   const seen = new Set();
+  let draft = 0;
   for (const b of bodies) {
     if (!p.alive) break;
     const [bS, bX] = extents(b.hl, b.hw, b.psi);
     const ds = b.s - p.s, dx = b.x - p.x;
+    // Slipstream: close behind something moving the same way, roughly in line with it.
+    if (b.wake && b.vs > 8 && p.vs > 8) {
+      const gapAhead = ds - bS - hlS;
+      if (gapAhead > 0 && gapAhead < DRAFT_RANGE && Math.abs(dx) < (bX + hwX) * 0.85)
+        draft = Math.max(draft, Math.pow(1 - gapAhead / DRAFT_RANGE, 0.7) * b.wake * Math.min(1, b.vs / 25));
+    }
     const penS = hlS + bS - Math.abs(ds), penX = hwX + bX - Math.abs(dx);
     if (penS <= 0) continue;
     if (penX <= 0) {
@@ -209,6 +223,8 @@ export function stepPlayer(p, inp, trk, t, dt, ev, ctx = {}) {
     impactResult(p, mode, b.kind === 'player' ? 'player' : 'traffic', closing, what, t, ev, repeat, nX || 0);
   }
   if (!p.alive) return;
+  draft = Math.min(1, draft);
+  p.draft += (draft - p.draft) * Math.min(1, dt * (draft > p.draft ? 2.5 : 0.8));   // builds quickly, fades slowly (a slingshot)
   for (const [key, gap] of p.close) if (!seen.has(key)) { p.close.delete(key); p.nearMisses++; ev.push({ type: 'near', gap }); }
   for (const [key, ps] of p.passing) if (!seen.has(key)) { p.passing.delete(key); ev.push({ type: 'pass', gap: ps.gap, side: ps.side, rel: ps.rel }); }
   if (p.contacts.size > 40) for (const [key, at] of p.contacts) if (t - at > 1) p.contacts.delete(key);

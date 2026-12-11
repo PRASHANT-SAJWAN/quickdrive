@@ -131,6 +131,18 @@ export function impact(strength = 0.5, side = 0) {
   }
 }
 export function crash() { impact(1, 0); }
+/* Something soft landing on the windscreen. */
+export function splat() {
+  if (!ctx) return;
+  const t = ctx.currentTime, n = noise(), lp = ctx.createBiquadFilter(), g = ctx.createGain();
+  lp.type = 'lowpass'; lp.frequency.setValueAtTime(1400, t); lp.frequency.exponentialRampToValueAtTime(200, t + 0.12);
+  g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(0.5, t + 0.004); g.gain.exponentialRampToValueAtTime(0.0001, t + 0.16);
+  n.connect(lp); lp.connect(g); g.connect(sfx); n.start(t); n.stop(t + 0.2);
+  const o = ctx.createOscillator(), og = ctx.createGain();
+  o.frequency.setValueAtTime(180, t); o.frequency.exponentialRampToValueAtTime(70, t + 0.08);
+  og.gain.setValueAtTime(0.25, t); og.gain.exponentialRampToValueAtTime(0.0001, t + 0.1);
+  o.connect(og); og.connect(sfx); o.start(t); o.stop(t + 0.12);
+}
 export function bump(strength = 0.5, side = 0) { impact(strength * 0.7, side); }
 /* A vehicle rushing past. gap: metres of clearance; side: -1/1; rel: relative speed (m/s). Pitch drops as it passes. */
 export function passBy(gap, side, rel) {

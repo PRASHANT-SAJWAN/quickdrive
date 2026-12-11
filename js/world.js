@@ -3,7 +3,7 @@
    It draws whatever race state it is given and owns no game rules. */
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { VEHICLES, PALETTE, SHOULDER, STEP, S_MIN } from './track.js';
+import { VEHICLES, PALETTE, SHOULDER, STEP, S_MIN, LANE_W } from './track.js';
 import { mulberry32, hashStr } from './rng.js';
 import { Cockpit } from './cockpit.js';
 
@@ -75,7 +75,7 @@ function vehicleParts(type) {
 }
 
 const CAP = 160;
-const tmp = {}, dummy = new THREE.Object3D();
+const tmp = {}, dummy = new THREE.Object3D(), sigM = new THREE.Matrix4();
 
 export class World {
   constructor(canvas) {
@@ -113,6 +113,11 @@ export class World {
       body.setColorAt(0, new THREE.Color());
       return { body, dark, lights };
     });
+    // Indicators and brake lights on traffic: small glowing blocks, one instance per lit lamp.
+    this.signals = new THREE.InstancedMesh(new THREE.BoxGeometry(0.3, 0.2, 0.12), new THREE.MeshBasicMaterial({ color: 0xffffff, fog: false }), 240);
+    this.signals.frustumCulled = false; this.signals.count = 0; this.signals.setColorAt(0, new THREE.Color());
+    this.scene.add(this.signals);
+    this.amber = new THREE.Color(0xffa418).multiplyScalar(1.6); this.brakeRed = new THREE.Color(0xff2020).multiplyScalar(1.8);
     this.palette = PALETTE.map(h => new THREE.Color(h));
     this.carParts = vehicleParts(0);
     this.ghostGeo = mergeGeometries([this.carParts.body, this.carParts.dark]);
@@ -154,6 +159,7 @@ export class World {
   /* Build everything that belongs to one track. */
   load(trk) {
     if (this.trackGroup) { this.scene.remove(this.trackGroup); this.dispose(this.trackGroup); }
+    this.arrowBoards = [];
     this.trk = trk;
     const th = this.theme = THEMES[trk.def.theme] || THEMES.sunset;
     const g = this.trackGroup = new THREE.Group();
@@ -176,12 +182,13 @@ export class World {
 
     /* A ribbon along the road: offsets = [[lateral, height], ...] across the road, colors per column (or null). */
     const ribbon = (offsets, vRepeat, colors) => {
-      const cols = offsets.length, pos = new Float32Array(n * cols * 3), uv = new Float32Array(n * cols * 2);
+      const per = typeof offsets === 'function', cols = (per ? offsets(0) : offsets).length;
+      const pos = new Float32Array(n * cols * 3), uv = new Float32Array(n * cols * 2);
       const col = colors ? new Float32Array(n * cols * 3) : null, idx = [];
       for (let i = 0; i < n; i++) {
-        const h = trk.hd[i], rx = Math.cos(h), rz = Math.sin(h), s = S_MIN + i * STEP;
+        const h = trk.hd[i], rx = Math.cos(h), rz = Math.sin(h), s = S_MIN + i * STEP, offs = per ? offsets(i) : offsets;
         for (let c = 0; c < cols; c++) {
-          const [lat, dy] = offsets[c], k = i * cols + c;
+          const [lat, dy] = offs[c], k = i * cols + c;
           pos[k * 3] = trk.px[i] + rx * lat; pos[k * 3 + 1] = trk.py[i] + dy; pos[k * 3 + 2] = trk.pz[i] + rz * lat;
           uv[k * 2] = c / (cols - 1); uv[k * 2 + 1] = vRepeat ? s / vRepeat : 0;
           if (col) { const cc = colors[c]; col[k * 3] = cc.r; col[k * 3 + 1] = cc.g; col[k * 3 + 2] = cc.b; }
@@ -220,7 +227,12 @@ export class World {
 
     // Verge and embankments, then a ground plane underneath everything.
     const cv = new THREE.Color(th.verge), cg = new THREE.Color(th.ground);
-    g.add(new THREE.Mesh(ribbon([[-170, -8], [-20, -0.25], [-Wt / 2 - 0.1, -0.04], [Wt / 2 + 0.1, -0.04], [20, -0.25], [170, -8]], 0,
+    // The verge stops short of the inside of tight bends and of the other legs of a switchback.
+    const vergeOffsets = i => {
+      const l = Math.min(170, trk.clearL[i]), r = Math.min(170, trk.clearR[i]);
+      return [[-l, -Math.min(8, l * 0.06)], [-Math.min(20, l * 0.5), -0.25], [-Wt / 2 - 0.1, -0.04], [Wt / 2 + 0.1, -0.04], [Math.min(20, r * 0.5), -0.25], [r, -Math.min(8, r * 0.06)]];
+    };
+    g.add(new THREE.Mesh(ribbon(vergeOffsets, 0,
       [cg, cv, cv, cv, cv, cg]), new THREE.MeshLambertMaterial({ vertexColors: true })));
     this.ground = new THREE.Mesh(new THREE.PlaneGeometry(6000, 6000), new THREE.MeshLambertMaterial({ color: th.ground }));
     this.ground.rotation.x = -Math.PI / 2; this.ground.position.y = minY - 9;
@@ -254,6 +266,8 @@ export class World {
     this.buildScenery(g, th, trk, Wt, rng);
     this.buildGantries(g, trk, Wt, th);
     this.buildSigns(g, trk, Wt);
+    this.buildWorks(g, trk, Wt);
+    this.buildChevrons(g, trk, Wt);
     this.clearGhosts();
   }
 
@@ -271,7 +285,12 @@ export class World {
     const len = trk.n * STEP, side = () => (rng() < 0.5 ? -1 : 1);
     const scatter = (count, near, far, fn) => {
       for (let i = 0; i < count; i++) {
-        const s = S_MIN + rng() * len, lat = side() * (Wt / 2 + near + rng() * (far - near));
+        let s, lat;
+        for (let tries = 0; tries < 8; tries++) {    // not on another stretch of road (switchbacks bring legs close)
+          s = S_MIN + rng() * len; lat = side() * (Wt / 2 + near + rng() * (far - near));
+          trk.world(s, lat, tmp);
+          if (!trk.nearRoad(tmp.x, tmp.z, near - 1)) break;
+        }
         fn(i, s, lat);
       }
     };
@@ -424,6 +443,93 @@ export class World {
     }
   }
 
+  /* Road works: warning signs ahead, cones along the edge (or the centre line), striped barriers and an arrow board. */
+  buildWorks(g, trk, Wt) {
+    if (!trk.works.length) return;
+    const sign = (lines, bg, fg) => canvasTex(256, 256, (c, w, h) => {
+      c.translate(w / 2, h / 2); c.rotate(Math.PI / 4); c.fillStyle = bg; c.fillRect(-84, -84, 168, 168);
+      c.strokeStyle = fg; c.lineWidth = 8; c.strokeRect(-76, -76, 152, 152); c.setTransform(1, 0, 0, 1, 0, 0);
+      c.fillStyle = fg; c.textAlign = 'center'; c.textBaseline = 'middle'; c.font = 'bold 30px system-ui, sans-serif';
+      lines.forEach((l, i) => c.fillText(l, w / 2, h / 2 + (i - (lines.length - 1) / 2) * 34));
+    });
+    const ahead = sign(['ROAD', 'WORK', 'AHEAD'], '#ff8a00', '#111'), worker = sign(['MEN', 'AT', 'WORK'], '#ff8a00', '#111');
+    const endTex = canvasTex(256, 128, (c, w, h) => { c.fillStyle = '#ff8a00'; c.fillRect(0, 0, w, h); c.strokeStyle = '#111'; c.lineWidth = 6; c.strokeRect(6, 6, w - 12, h - 12);
+      c.fillStyle = '#111'; c.font = 'bold 34px system-ui, sans-serif'; c.textAlign = 'center'; c.textBaseline = 'middle'; c.fillText('END', w / 2, h / 2 - 20); c.fillText('ROAD WORK', w / 2, h / 2 + 22); });
+    const stripe = canvasTex(128, 32, (c, w, h) => { for (let i = -2; i < 10; i++) { c.fillStyle = i % 2 ? '#ffffff' : '#ff5a00'; c.beginPath(); c.moveTo(i * 16, h); c.lineTo(i * 16 + 16, h); c.lineTo(i * 16 + 32, 0); c.lineTo(i * 16 + 16, 0); c.fill(); } });
+    stripe.wrapS = THREE.RepeatWrapping;
+    const legMat = new THREE.MeshLambertMaterial({ color: 0x555a63 });
+    const post = (s, lat, tex, wdt, hgt, y = 2.2) => {
+      const grp = new THREE.Group();
+      const board = new THREE.Mesh(new THREE.PlaneGeometry(wdt, hgt), new THREE.MeshBasicMaterial({ map: tex, transparent: true, side: THREE.DoubleSide }));
+      board.position.y = y; grp.add(board);
+      const leg = new THREE.Mesh(new THREE.BoxGeometry(0.1, y, 0.1), legMat); leg.position.y = y / 2; grp.add(leg);
+      this.place(grp, s, lat, 0.15 * Math.sign(lat)); grp.rotation.x = 0; g.add(grp);
+    };
+    // Count cones and barriers first, so each kind is one instanced mesh.
+    const coneSpots = [], barrierSpots = [];
+    for (const w of trk.works) {
+      const edge = w.where === 'centre' ? -trk.W / 2 + trk.def.onc * LANE_W : (w.where === 'left' ? -1 : 1) * (trk.W / 2 + SHOULDER * 0.5);
+      for (let s = w.s0; s < w.s1; s += 7) coneSpots.push([s, edge]);
+      if (w.where !== 'centre') for (let s = w.s0 + 20; s < w.s1 - 20; s += 30) barrierSpots.push([s, Math.sign(edge) * (Wt / 2 + 1.6)]);
+      const signLat = w.where === 'centre' ? Wt / 2 + 2.2 : Math.sign(edge) * (Wt / 2 + 2.2);
+      post(w.s0 - 300, signLat, ahead, 2.2, 2.2);
+      post(w.s0 - 140, signLat, worker, 2.2, 2.2);
+      post(w.s1 + 30, signLat, endTex, 2.4, 1.2);
+      if (w.where === 'centre') {   // "in between" the two directions: signs on the centre line too
+        post(w.s0 - 200, edge, ahead, 1.6, 1.6, 1.4);
+      } else {
+        // Arrow board trailer flashing at the start of the zone.
+        const board = new THREE.Group();
+        const panel = new THREE.Mesh(new THREE.BoxGeometry(2.2, 1.3, 0.15), new THREE.MeshLambertMaterial({ color: 0x1a1a1a }));
+        panel.position.y = 2.4; board.add(panel);
+        const arrow = canvasTex(256, 128, (c, w2, h2) => { c.fillStyle = '#111'; c.fillRect(0, 0, w2, h2); c.fillStyle = '#ffb000';
+          const dir = -Math.sign(edge); for (let i = 0; i < 9; i++) { c.beginPath(); c.arc(w2 / 2 - dir * 90 + dir * i * 20, h2 / 2, 7, 0, 7); c.fill(); }
+          for (const dy of [-1, 1]) for (let i = 1; i < 4; i++) { c.beginPath(); c.arc(w2 / 2 + dir * 90 - dir * i * 16, h2 / 2 + dy * i * 16, 7, 0, 7); c.fill(); } });
+        const face = new THREE.Mesh(new THREE.PlaneGeometry(2.1, 1.2), new THREE.MeshBasicMaterial({ map: arrow, fog: false }));
+        face.position.set(0, 2.4, 0.09); board.add(face);
+        const base = new THREE.Mesh(new THREE.BoxGeometry(1.6, 0.6, 2.4), new THREE.MeshLambertMaterial({ color: 0xff8a00 })); base.position.y = 0.6; board.add(base);
+        this.place(board, w.s0 - 15, Math.sign(edge) * (Wt / 2 + 2.4), 0); board.rotation.x = 0;
+        g.add(board); (this.arrowBoards ||= []).push(face);
+      }
+    }
+    const cone = new THREE.InstancedMesh(mergeGeometries([
+      paint(new THREE.ConeGeometry(0.22, 0.75, 10).translate(0, 0.42, 0), 0xff5a00),
+      paint(new THREE.CylinderGeometry(0.14, 0.17, 0.12, 10).translate(0, 0.42, 0), 0xffffff),
+      paint(new THREE.BoxGeometry(0.48, 0.05, 0.48).translate(0, 0.025, 0), 0x222222),
+    ]), new THREE.MeshLambertMaterial({ vertexColors: true }), Math.max(1, coneSpots.length));
+    coneSpots.forEach(([s, lat], i) => { this.place(dummy, s, lat, 0); cone.setMatrixAt(i, dummy.matrix); });
+    g.add(cone);
+    if (barrierSpots.length) {
+      const bar = new THREE.InstancedMesh(new THREE.BoxGeometry(0.25, 0.9, 2.6).translate(0, 0.85, 0), [
+        new THREE.MeshLambertMaterial({ map: stripe }), new THREE.MeshLambertMaterial({ map: stripe }), new THREE.MeshLambertMaterial({ color: 0xffffff }),
+        new THREE.MeshLambertMaterial({ color: 0xffffff }), new THREE.MeshLambertMaterial({ map: stripe }), new THREE.MeshLambertMaterial({ map: stripe })], barrierSpots.length);
+      barrierSpots.forEach(([s, lat], i) => { this.place(dummy, s, lat, Math.PI / 2); bar.setMatrixAt(i, dummy.matrix); });
+      g.add(bar);
+    }
+  }
+
+  /* Chevron boards on the outside of tight bends and U-turns. */
+  buildChevrons(g, trk, Wt) {
+    const tex = canvasTex(128, 128, (c, w, h) => { c.fillStyle = '#111'; c.fillRect(0, 0, w, h); c.fillStyle = '#ffe000';
+      c.beginPath(); c.moveTo(30, 14); c.lineTo(70, 64); c.lineTo(30, 114); c.lineTo(58, 114); c.lineTo(98, 64); c.lineTo(58, 14); c.fill(); });
+    const spots = [];
+    for (let s = 200; s < trk.L + 200; s += 22) {
+      const k = trk.sample(s).k;
+      if (Math.abs(k) > 1 / 160) spots.push([s, Math.sign(k)]);
+    }
+    if (!spots.length) return;
+    const mat = new THREE.MeshBasicMaterial({ map: tex, side: THREE.DoubleSide });
+    const geo = mergeGeometries([new THREE.PlaneGeometry(0.9, 0.9).translate(0, 1.5, 0)]);
+    const m = new THREE.InstancedMesh(geo, mat, spots.length);
+    spots.forEach(([s, sign], i) => {
+      // outside of the bend; the arrow points the way the road turns
+      this.place(dummy, s, -sign * (Wt / 2 + 0.9), -sign * 0.35);
+      dummy.scale.set(sign > 0 ? 1 : -1, 1, 1); dummy.updateMatrix();
+      m.setMatrixAt(i, dummy.matrix);
+    });
+    g.add(m);
+  }
+
   /* ---------- other players' cars ---------- */
   clearGhosts() { for (const gh of this.ghosts.values()) { this.scene.remove(gh.group); gh.mat.dispose(); gh.tag.material.map.dispose(); gh.tag.material.dispose(); } this.ghosts.clear(); }
   ghost(key, color, name) {
@@ -444,9 +550,18 @@ export class World {
     });
     const spray = new THREE.Sprite(new THREE.SpriteMaterial({ map: this.glowTex, color: 0x9fdcff, transparent: true, opacity: 0, depthWrite: false }));
     spray.position.set(1.4, 1.1, 1.2);
-    const group = new THREE.Group(); group.add(mesh, tag, ...lights, spray);
+    // Tail lights: dim red, bright red under braking, white when reversing.
+    const tails = [-1, 1].map(sx => {
+      const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: this.glowTex, color: 0xff2a2a, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending }));
+      sp.position.set(sx * 0.62, 0.8, 2.25); sp.scale.setScalar(0.45); return sp;
+    });
+    const tailBlocks = [-1, 1].map(sx => {
+      const m = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.14, 0.06), new THREE.MeshBasicMaterial({ color: 0x5a0a0a }));
+      m.position.set(sx * 0.62, 0.8, 2.22); return m;
+    });
+    const group = new THREE.Group(); group.add(mesh, tag, ...lights, spray, ...tails, ...tailBlocks);
     this.scene.add(group);
-    gh = { group, mat, tag, name, color, lights, spray };
+    gh = { group, mat, tag, name, color, lights, spray, tails, tailBlocks };
     this.ghosts.set(key, gh);
     return gh;
   }
@@ -458,15 +573,30 @@ export class World {
     // Traffic near the camera.
     const counts = [0, 0, 0];
     const knocks = view.knocks;
-    trk.forEachNear(view.t, cam.s - 90, cam.s + 780, (lane, idx, cs) => {
+    let nSig = 0;
+    const blinkOn = Math.floor(view.t * 3) % 2 === 0;
+    const lamp = (lx, ly, lz, color) => {
+      if (nSig >= 240) return;
+      sigM.makeTranslation(lx, ly, lz).premultiply(dummy.matrix);
+      this.signals.setMatrixAt(nSig, sigM); this.signals.setColorAt(nSig, color); nSig++;
+    };
+    trk.forEachNear(view.t, cam.s - 90, cam.s + 780, (lane, idx, cs, q) => {
       const ty = lane.type[idx], c = counts[ty];
       if (c >= CAP || (knocks && knocks.has(lane.i * 100000 + idx))) return;
-      this.place(dummy, cs, lane.x + lane.off[idx], lane.dir > 0 ? 0 : Math.PI, lane.dir);
+      this.place(dummy, cs, q.x, q.psi, lane.dir);
       const T = this.traffic[ty];
       T.body.setMatrixAt(c, dummy.matrix); T.dark.setMatrixAt(c, dummy.matrix); T.lights.setMatrixAt(c, dummy.matrix);
       T.body.setColorAt(c, this.palette[lane.col[idx]]);
       counts[ty] = c + 1;
+      // Indicators (front and rear corner on that side) and brake lights, only near enough to see.
+      if ((q.blink || q.brake) && cs - cam.s < 320 && cs - cam.s > -60) {
+        const v = VEHICLES[ty], hx = v.wid / 2 - 0.12, hz = v.len / 2 + 0.02, y = ty === 2 ? 1.0 : 0.75;
+        if (q.blink && blinkOn) { const side = q.blink * (lane.dir > 0 ? 1 : -1); lamp(side * hx, y, hz, this.amber); lamp(side * hx, y, -hz, this.amber); }
+        if (q.brake) { lamp(hx - 0.1, y, hz, this.brakeRed); lamp(-hx + 0.1, y, hz, this.brakeRed); }
+      }
     });
+    this.signals.count = nSig; this.signals.instanceMatrix.needsUpdate = true;
+    if (this.signals.instanceColor) this.signals.instanceColor.needsUpdate = true;
     // Knocked vehicles: off their lanes, sliding and spinning.
     if (knocks) knocks.forEachNear(view.t, cam.s - 90, cam.s + 780, trk, (e, q) => {
       const c = counts[e.type];
@@ -496,8 +626,16 @@ export class World {
       for (const l of gh.lights) { l.scale.setScalar(0.5 + f * 5); l.material.opacity = (this.night ? 0.9 : 0.35) + f * 0.6; }
       const sp = o.spray || 0;
       gh.spray.material.opacity = sp * 0.7; gh.spray.scale.setScalar(0.5 + sp * 3 + Math.random() * 0.4);
+      const br = o.crashed ? 0 : o.brake ? 1 : 0, rev = !o.crashed && o.reverse;
+      for (const tl of gh.tails) {
+        tl.material.color.set(rev ? 0xfff6e0 : 0xff2a2a);
+        tl.scale.setScalar(br || rev ? 1.5 : 0.45); tl.material.opacity = br || rev ? 1 : this.night ? 0.7 : 0.35;
+      }
+      for (const b of gh.tailBlocks) b.material.color.set(rev ? 0xffffff : br ? 0xff3030 : 0x5a0a0a);
     }
     for (const k of [...this.ghosts.keys()]) if (!live.has(k)) this.dropGhost(k);
+
+    for (const f of this.arrowBoards || []) f.visible = Math.floor(performance.now() / 450) % 2 === 0;
 
     // Cockpit and camera.
     const car = this.cockpit;

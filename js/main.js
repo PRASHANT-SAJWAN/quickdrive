@@ -1,7 +1,7 @@
 /* Gapline · js/main.js
    Menus, the game loop, solo time trials (with a ghost of your best run) and online races. */
 import { World, THEMES } from './world.js';
-import { trackList, trackById, buildTrack, MODES, DENSITY } from './track.js';
+import { trackList, trackById, buildTrack, MODES, DENSITY, S_MIN, STEP } from './track.js';
 import { Knocks } from './knocks.js';
 import { newPlayer, stepPlayer, MAX_HP } from './player.js';
 import { readInput, wasPressed, endFrame, ACTIONS, keyFor, keyName, setKey, resetKeys, captureKey, actionPressed } from './input.js';
@@ -21,7 +21,7 @@ const applyVolumes = () => audio.setVolumes(settings.sfx, settings.music);
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const fmt = t => { t = Math.max(0, t); const m = Math.floor(t / 60), s = t - m * 60; return `${m}:${s < 10 ? '0' : ''}${s.toFixed(2)}`; };
 const km = s => (Math.max(0, s) / 1000).toFixed(2) + ' km';
-const bestKey = def => `gapline-best-v2-${def.seed}-${def.mode || 'damage'}-${def.density || 'normal'}`;
+const bestKey = def => `gapline-best-v3-${def.seed}-${def.mode || 'damage'}-${def.density || 'normal'}`;
 const knocks = new Knocks();
 
 const world = new World($('view'));
@@ -40,6 +40,7 @@ const G = {
 const nowS = () => performance.now() / 1000;
 function resetFx() {
   const f = G.fx; f.smear = 0; f.wipe = -1; f.flashes.clear(); f.sprays.clear(); f.glareUntil = 0; f.armUntil = 0; f.rideCleared = false;
+  f.nextBird = nowS() + 14 + Math.random() * 30;
   world.rig.clearGlass();
 }
 /* State of any car in the race, yours included: { s, x, ph }. */
@@ -344,6 +345,15 @@ function race(now, dt) {
   const canAct = !menuOpen && (riding ? !!G.riding : p.alive);
   if (canAct && actionPressed('honk') && cool('honk', 0.35)) { audio.horn(0.8); if (G.net) G.net.act('honk', myCar()); }
   if (canAct && actionPressed('flash') && cool('flash', 0.8)) { G.fx.flashes.set(myCar(), nowS() + 0.45); if (G.net) G.net.act('flash', myCar()); }
+  // Wipers on demand, with a squirt of washer fluid: clears your own glass (bird droppings smear first).
+  if (!menuOpen && !riding && p.alive && actionPressed('wipe') && cool('wipe', 0.5)) {
+    G.fx.smear = Math.min(1, G.fx.smear + 0.18); world.rig.setSmear(G.fx.smear); G.fx.wipeAt = 0; if (G.fx.wipe < 0) G.fx.wipe = 0;
+  }
+  // Birds: now and then one flies over and leaves its mark on your windscreen.
+  if (!menuOpen && !riding && p.alive && t > 4 && !p.finished && nowS() > G.fx.nextBird) {
+    G.fx.nextBird = nowS() + 22 + Math.random() * 45;
+    birdPass();
+  }
   if (canAct && riding && actionPressed('spray') && cool('spray', 3)) { G.fx.armUntil = nowS() + 1.4; G.fx.sprays.set(G.riding, nowS() + 1.2); G.net.act('spray', G.riding); }
   if (riding && (wasPressed('Tab') || actionPressed('right'))) chooseRide(1);
   if (riding && actionPressed('left')) chooseRide(-1);
@@ -374,7 +384,7 @@ function race(now, dt) {
   }
 
   drawRace(now, dt, t, inp);
-  if (G.net) G.net.tick(G.racingSelf ? { s: p.s, x: p.x, v: p.v, steer: p.steer, h: p.psi, hp: p.hp, ph: p.finished ? 2 : p.alive ? 0 : 1, ft: p.ft, vs: p.vs, vx: p.vx } : null);
+  if (G.net) G.net.tick(G.racingSelf ? { s: p.s, x: p.x, v: p.v, steer: p.steer, h: p.psi, hp: p.hp, ph: p.finished ? 2 : p.alive ? 0 : 1, ft: p.ft, vs: p.vs, vx: p.vx, br: p.reversing ? 2 : p.braking ? 1 : 0 } : null);
 }
 
 const WHAT = { player: 'PLAYER CONTACT', side: 'SIDESWIPE', rail: 'RAIL', 'rear-end': 'REAR-END', rear: 'HIT FROM BEHIND', 'head-on': 'HEAD-ON', oncoming: 'ONCOMING SWIPE' };
@@ -423,7 +433,7 @@ function drawRace(now, dt, t, inp) {
   if (G.mode === 'online' && G.net) {
     for (const o of racers()) {
       const d = smoothed(o, now, dt);
-      others.push({ key: o.id, s: d.s, x: d.x, yaw: d.yaw, color: o.color, name: o.name, crashed: o.st.ph === 1, ref: o, d, flash: flashAmount(o.id), spray: sprayAmount(o.id) });
+      others.push({ key: o.id, s: d.s, x: d.x, yaw: d.yaw, color: o.color, name: o.name, crashed: o.st.ph === 1, ref: o, d, flash: flashAmount(o.id), spray: sprayAmount(o.id), brake: o.st.br === 1, reverse: o.st.br === 2 });
       marks.push({ s: d.s, color: o.color, dead: o.st.ph === 1 });
     }
     const ridingNow = !G.racingSelf || (!p.alive && crashAge > 1.8);
@@ -486,6 +496,12 @@ function drawRace(now, dt, t, inp) {
     if (bt !== null) { const d = t - bt; el.textContent = (d < 0 ? '−' : '+') + Math.abs(d).toFixed(2); el.className = d < 0 ? 'ahead' : 'behind'; }
   } else if (G.mode !== 'solo') $('hud-delta').textContent = '';
 
+  // Slipstream meter.
+  const dr = p.alive && !isPassengerView(cam) ? p.draft || 0 : 0;
+  $('hud-draft').style.opacity = dr > 0.08 ? Math.min(1, dr * 2) : 0;
+  $('hud-draft-fill').style.width = Math.round(dr * 100) + '%';
+  drawMiniMap(t, cam, others);
+
   // Sound
   const drivingSelf = p.alive && (G.mode === 'solo' || G.racingSelf);
   const v01 = Math.min(1, cam.v / trk.def.vmax);
@@ -493,6 +509,81 @@ function drawRace(now, dt, t, inp) {
   // The music builds over the run: progress unlocks layers, and speed pushes them further.
   G.musicI = t < 0 ? 0.1 : Math.min(1, 0.12 + (cam.s / L) * 0.6 + v01 * 0.38);
   audio.setIntensity(G.musicI);
+}
+
+const isPassengerView = cam => cam.seat === 'passenger';
+
+/* A bird crosses the top of the view; a moment later something lands on the glass. */
+function birdPass() {
+  const el = $('bird'), fromLeft = Math.random() < 0.5, top = 6 + Math.random() * 16;
+  el.style.transition = 'none'; el.style.top = top + '%'; el.style.left = fromLeft ? '-8%' : '108%'; el.style.transform = `scaleX(${fromLeft ? 1 : -1})`; el.hidden = false;
+  void el.offsetWidth;
+  el.style.transition = 'left 0.9s linear, top 0.9s ease-in'; el.style.left = fromLeft ? '108%' : '-8%'; el.style.top = (top - 4) + '%';
+  setTimeout(() => { el.hidden = true; }, 950);
+  setTimeout(() => {
+    if (!G.p || !G.p.alive) return;
+    world.rig.addSplat(); if (Math.random() < 0.35) world.rig.addSplat();
+    audio.splat(); feed('BIRD! · V for wipers');
+  }, 420);
+}
+
+/* Mini map: heading-up, about 380 m around you. The road (all of it, so switchbacks show), road works,
+   traffic near you, other players and the finish. */
+const mapCv = $('hud-map'), mapCx = mapCv.getContext('2d'), MAP_R = 380;
+const mapTmp = {};
+function drawMiniMap(t, cam, others) {
+  const trk = G.trk, W = mapCv.width, H = mapCv.height, cx = W / 2, cy = H * 0.6, sc = (W / 2) / MAP_R;
+  const x = mapCx;
+  x.clearRect(0, 0, W, H);
+  x.save();
+  x.beginPath(); x.arc(W / 2, H / 2, W / 2 - 2, 0, Math.PI * 2); x.clip();
+  x.fillStyle = 'rgba(10,12,20,0.55)'; x.fillRect(0, 0, W, H);
+  const me = trk.world(cam.s, cam.x, {}), h = me.h + (cam.yaw || 0), ch = Math.cos(h), sh = Math.sin(h);
+  const toMap = (wx, wz) => { const dx = wx - me.x, dz = wz - me.z; return [cx + (dx * ch + dz * sh) * sc, cy - (dx * sh - dz * ch) * sc]; };
+  // Road
+  const lim = MAP_R * 1.6;
+  const path = (from, to, step) => {
+    let pen = false;
+    for (let i = Math.max(0, from); i < Math.min(trk.n, to); i += step) {
+      const dx = trk.px[i] - me.x, dz = trk.pz[i] - me.z;
+      if (Math.abs(dx) > lim || Math.abs(dz) > lim) { pen = false; continue; }
+      const [mx, my] = toMap(trk.px[i], trk.pz[i]);
+      if (pen) x.lineTo(mx, my); else { x.moveTo(mx, my); pen = true; }
+    }
+  };
+  const idx = s => Math.round((s - S_MIN) / STEP);
+  x.lineCap = 'round'; x.lineJoin = 'round';
+  x.strokeStyle = 'rgba(255,255,255,0.22)'; x.lineWidth = Math.max(4, trk.W * sc + 2);
+  x.beginPath(); path(0, trk.n, 3); x.stroke();
+  x.strokeStyle = 'rgba(255,255,255,0.6)'; x.lineWidth = Math.max(2.5, trk.W * sc);
+  x.beginPath(); path(idx(cam.s), idx(trk.L), 3); x.stroke();
+  // Road works
+  x.strokeStyle = '#ff8a00'; x.lineWidth = Math.max(3, trk.W * sc);
+  for (const w of trk.works) { x.beginPath(); path(idx(w.s0), idx(w.s1), 3); x.stroke(); }
+  // Finish
+  const f = trk.world(trk.L, 0, mapTmp), [fx, fy] = toMap(f.x, f.z);
+  x.fillStyle = '#fff'; x.fillRect(fx - 4, fy - 4, 8, 8); x.fillStyle = '#111'; x.fillRect(fx - 4, fy - 4, 4, 4); x.fillRect(fx, fy, 4, 4);
+  // Traffic near you
+  x.fillStyle = 'rgba(255,214,120,0.9)';
+  trk.forEachNear(t, cam.s - MAP_R, cam.s + MAP_R, (lane, k, s, q) => {
+    if (knocks.has(lane.i * 100000 + k)) return;
+    const w = trk.world(s, q.x, mapTmp), [mx, my] = toMap(w.x, w.z);
+    x.fillRect(mx - 1.5, my - 1.5, 3, 3);
+  });
+  x.fillStyle = 'rgba(255,120,90,0.9)';
+  knocks.forEachNear(t, cam.s - MAP_R, cam.s + MAP_R, trk, (e, q) => { const w = trk.world(q.s, q.x, mapTmp), [mx, my] = toMap(w.x, w.z); x.fillRect(mx - 1.5, my - 1.5, 3, 3); });
+  // Players
+  for (const o of others) {
+    if (o.hidden) continue;
+    const w = trk.world(o.s, o.x, mapTmp), [mx, my] = toMap(w.x, w.z);
+    x.fillStyle = o.color; x.strokeStyle = '#000'; x.lineWidth = 1.5;
+    x.beginPath(); x.arc(mx, my, 4.5, 0, Math.PI * 2); x.fill(); x.stroke();
+  }
+  // You
+  x.fillStyle = cam.color || '#fff'; x.strokeStyle = '#000'; x.lineWidth = 1.5;
+  x.beginPath(); x.moveTo(cx, cy - 8); x.lineTo(cx + 5.5, cy + 6); x.lineTo(cx, cy + 3); x.lineTo(cx - 5.5, cy + 6); x.closePath(); x.fill(); x.stroke();
+  x.restore();
+  x.strokeStyle = 'rgba(255,255,255,0.35)'; x.lineWidth = 2; x.beginPath(); x.arc(W / 2, H / 2, W / 2 - 2, 0, Math.PI * 2); x.stroke();
 }
 
 /* Other players' cars as bodies you can hit (player collisions on). Each player only moves their own car. */
@@ -574,7 +665,7 @@ function updateWipers(dt) {
   f.wipe += dt / 0.8;
   if (f.wipe >= 1) {
     f.smear *= 0.45; if (f.smear < 0.04) f.smear = 0;
-    world.rig.setSmear(f.smear);
+    world.rig.setSmear(f.smear); world.rig.wipeSplats();
     f.wipe = f.smear > 0 ? 0 : -1;
   }
 }
@@ -595,6 +686,6 @@ addEventListener('pointerdown', () => { audio.initAudio(); applyVolumes(); }, { 
 setInterval(() => {
   if (!document.hidden || !G.net) return;
   const p = G.p;
-  G.net.tick(G.mode === 'online' && G.racingSelf && p ? { s: p.s, x: p.x, v: p.v, steer: p.steer, h: p.psi, hp: p.hp, ph: p.finished ? 2 : p.alive ? 0 : 1, ft: p.ft, vs: p.vs, vx: p.vx } : null);
+  G.net.tick(G.mode === 'online' && G.racingSelf && p ? { s: p.s, x: p.x, v: p.v, steer: p.steer, h: p.psi, hp: p.hp, ph: p.finished ? 2 : p.alive ? 0 : 1, ft: p.ft, vs: p.vs, vx: p.vx, br: p.reversing ? 2 : p.braking ? 1 : 0 } : null);
 }, 100);
 window.__gapline = { G, world, knocks };   // for debugging from the browser console

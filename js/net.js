@@ -88,7 +88,7 @@ export class Net {
       this.sendLobby();
       if (this.race && !this.race.ended) c.send({ t: 'start', r: this.race.r, def: this.race.def, delay: this.race.startAt - performance.now(), racers: [...this.race.racers], spawns: this.race.spawns });
     } else if (m.t === 'st' && p && this.race && m.r === this.race.r && this.race.racers.has(id)) {
-      p.st = { s: +m.s || 0, x: +m.x || 0, v: +m.v || 0, steer: +m.steer || 0, h: +m.h || 0, hp: +m.hp || 0, ph: m.ph | 0, ft: +m.ft || 0, vs: +m.vs || 0, vx: +m.vx || 0, at: performance.now() };
+      p.st = { s: +m.s || 0, x: +m.x || 0, v: +m.v || 0, steer: +m.steer || 0, h: +m.h || 0, hp: +m.hp || 0, ph: m.ph | 0, ft: +m.ft || 0, vs: +m.vs || 0, vx: +m.vx || 0, br: m.br | 0, at: performance.now() };
     } else if (m.t === 'act' && p && ACTS.includes(m.k)) {
       this.broadcast({ t: 'act', from: id, k: m.k, car: String(m.car || '') });
       this.h.onAct(id, m.k, String(m.car || ''));
@@ -163,10 +163,9 @@ export class Net {
       this.h.onStart({ r: m.r, def: m.def, startAt, racing: (m.racers || []).includes(this.id), spawn: (m.spawns || {})[this.id] });
     } else if (m.t === 'ps') {
       if (!this.race || m.r !== this.race.r) return;
-      for (const [id, s, x, v, steer, ph, ft, h, hp, vs, vx] of m.p) {
+      for (const [id, s, x, v, steer, ph, ft, h, hp, vs, vx, br] of m.p) {
         const p = this.players.get(id);
-        if (p && id !== this.id) p.st = { s, x, v, steer, ph, ft, h, hp, vs, vx, at: performance.now() };
-        else if (p) p.st = { s, x, v, steer, ph, ft, h, hp, vs, vx, at: performance.now() };
+        if (p) p.st = { s, x, v, steer, ph, ft, h, hp, vs, vx, br, at: performance.now() };
       }
       this.h.onStates(this);
     } else if (m.t === 'end') {
@@ -187,7 +186,7 @@ export class Net {
       if (now - this.lastPing > 2000) this.ping();
       if (me && this.race && !this.race.ended && now - this.lastSend > SEND_MS && this.conn && this.conn.open) {
         this.lastSend = now;
-        this.conn.send({ t: 'st', r: this.race.r, s: r2(me.s), x: r2(me.x), v: r2(me.v), steer: r2(me.steer), h: r3(me.h), hp: Math.round(me.hp), ph: me.ph, ft: r2(me.ft), vs: r2(me.vs), vx: r2(me.vx) });
+        this.conn.send({ t: 'st', r: this.race.r, s: r2(me.s), x: r2(me.x), v: r2(me.v), steer: r2(me.steer), h: r3(me.h), hp: Math.round(me.hp), ph: me.ph, ft: r2(me.ft), vs: r2(me.vs), vx: r2(me.vx), br: me.br | 0 });
       }
       return;
     }
@@ -198,7 +197,7 @@ export class Net {
     if (now - this.lastSend < SEND_MS) return;
     this.lastSend = now;
     const list = [];
-    for (const p of this.players.values()) if (p.st && race.racers.has(p.id)) list.push([p.id, r2(p.st.s), r2(p.st.x), r2(p.st.v), r2(p.st.steer), p.st.ph, r2(p.st.ft), r3(p.st.h || 0), Math.round(p.st.hp ?? 100), r2(p.st.vs || 0), r2(p.st.vx || 0)]);
+    for (const p of this.players.values()) if (p.st && race.racers.has(p.id)) list.push([p.id, r2(p.st.s), r2(p.st.x), r2(p.st.v), r2(p.st.steer), p.st.ph, r2(p.st.ft), r3(p.st.h || 0), Math.round(p.st.hp ?? 100), r2(p.st.vs || 0), r2(p.st.vx || 0), p.st.br | 0]);
     this.broadcast({ t: 'ps', r: race.r, p: list });
     this.h.onStates(this);
 

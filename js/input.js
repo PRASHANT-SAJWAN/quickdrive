@@ -15,6 +15,7 @@ export const ACTIONS = {
   honk: { label: 'Horn', def: 'KeyH', extra: [] },
   flash: { label: 'Flash headlights', def: 'KeyF', extra: [] },
   spray: { label: 'Washer spray (passenger)', def: 'KeyG', extra: [] },
+  wipe: { label: 'Wipers and washer', def: 'KeyV', extra: [] },
   retry: { label: 'Retry (solo)', def: 'KeyR', extra: [] },
 };
 const BIND_KEY = 'gapline-keys';
