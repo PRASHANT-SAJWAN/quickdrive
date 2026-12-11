@@ -3,7 +3,7 @@
 import { World, THEMES } from './world.js';
 import { trackList, trackById, buildTrack, MODES, DENSITY, S_MIN, STEP } from './track.js';
 import { Knocks } from './knocks.js';
-import { newPlayer, stepPlayer, MAX_HP } from './player.js';
+import { newPlayer, stepPlayer, resetCar, MAX_HP, RESET_GHOST } from './player.js';
 import { readInput, wasPressed, endFrame, ACTIONS, keyFor, keyName, setKey, resetKeys, captureKey, actionPressed } from './input.js';
 import * as audio from './audio.js';
 import { Net, describeError } from './net.js';
@@ -345,6 +345,10 @@ function race(now, dt) {
   const canAct = !menuOpen && (riding ? !!G.riding : p.alive);
   if (canAct && actionPressed('honk') && cool('honk', 0.35)) { audio.horn(0.8); if (G.net) G.net.act('honk', myCar()); }
   if (canAct && actionPressed('flash') && cool('flash', 0.8)) { G.fx.flashes.set(myCar(), nowS() + 0.45); if (G.net) G.net.act('flash', myCar()); }
+  // Reset: back on the road, straight, in the clearest lane; a short ghost period so nothing hits you straight away.
+  if (!menuOpen && !riding && p.alive && !p.finished && t > 0 && actionPressed('reset') && cool('reset', 3)) {
+    resetCar(p, G.trk, t, knocks); audio.whoosh(0.5); feed('CAR RESET');
+  }
   // Wipers on demand, with a squirt of washer fluid: clears your own glass (bird droppings smear first).
   if (!menuOpen && !riding && p.alive && actionPressed('wipe') && cool('wipe', 0.5)) {
     G.fx.smear = Math.min(1, G.fx.smear + 0.18); world.rig.setSmear(G.fx.smear); G.fx.wipeAt = 0; if (G.fx.wipe < 0) G.fx.wipe = 0;
@@ -367,6 +371,9 @@ function race(now, dt) {
     setTimeout(() => { if ($('hud-center').textContent === 'GO') center('', '', false); }, 700);
   }
 
+  // Wrecks piled across the whole road fade away (same on every machine).
+  if (t > 0 && knocks.clearBlockers(t, G.trk) && (G.mode === 'solo' || G.racingSelf)) feed('ROAD CLEARED');
+
   // Physics, in small steps so nothing is skipped at speed.
   const ev = [];
   if (t >= 0 && p.alive && (G.mode === 'solo' || G.racingSelf) && !G.raceOver) {
@@ -384,7 +391,7 @@ function race(now, dt) {
   }
 
   drawRace(now, dt, t, inp);
-  if (G.net) G.net.tick(G.racingSelf ? { s: p.s, x: p.x, v: p.v, steer: p.steer, h: p.psi, hp: p.hp, ph: p.finished ? 2 : p.alive ? 0 : 1, ft: p.ft, vs: p.vs, vx: p.vx, br: p.reversing ? 2 : p.braking ? 1 : 0 } : null);
+  if (G.net) G.net.tick(G.racingSelf ? { s: p.s, x: p.x, v: p.v, steer: p.steer, h: p.psi, hp: p.hp, ph: p.finished ? 2 : p.alive ? 0 : 1, ft: p.ft, vs: p.vs, vx: p.vx, br: (p.reversing ? 2 : p.braking ? 1 : 0) | (t < p.ghostUntil ? 4 : 0) } : null);
 }
 
 const WHAT = { player: 'PLAYER CONTACT', side: 'SIDESWIPE', rail: 'RAIL', 'rear-end': 'REAR-END', rear: 'HIT FROM BEHIND', 'head-on': 'HEAD-ON', oncoming: 'ONCOMING SWIPE' };
@@ -395,6 +402,7 @@ function onEvent(e, t) {
     return;
   }
   if (e.type === 'pass') { audio.passBy(e.gap, e.side, e.rel); return; }
+  if (e.type === 'drift') { feed(`DRIFT ${e.secs.toFixed(1)} s · +${e.score} · BOOST`); audio.whoosh(0.7); G.driftBest = Math.max(G.driftBest || 0, e.score); return; }
   if (e.type === 'near') {
     audio.whoosh(e.gap < 0.3 ? 1 : 0.6);
     if (e.gap < 0.35 && Math.random() < 0.45) audio.trafficHorn((Math.random() - 0.5) * 2);
@@ -433,7 +441,7 @@ function drawRace(now, dt, t, inp) {
   if (G.mode === 'online' && G.net) {
     for (const o of racers()) {
       const d = smoothed(o, now, dt);
-      others.push({ key: o.id, s: d.s, x: d.x, yaw: d.yaw, color: o.color, name: o.name, crashed: o.st.ph === 1, ref: o, d, flash: flashAmount(o.id), spray: sprayAmount(o.id), brake: o.st.br === 1, reverse: o.st.br === 2 });
+      others.push({ key: o.id, s: d.s, x: d.x, yaw: d.yaw, color: o.color, name: o.name, crashed: o.st.ph === 1, ref: o, d, flash: flashAmount(o.id), spray: sprayAmount(o.id), brake: (o.st.br & 3) === 1, reverse: (o.st.br & 3) === 2, ghosted: !!(o.st.br & 4) });
       marks.push({ s: d.s, color: o.color, dead: o.st.ph === 1 });
     }
     const ridingNow = !G.racingSelf || (!p.alive && crashAge > 1.8);
@@ -458,7 +466,7 @@ function drawRace(now, dt, t, inp) {
     const g = ghostAt(G.best, t);
     if (g && !g.done) { others.push({ key: 'best', s: g.s, x: g.x, yaw: 0, color: '#ffffff', name: 'Best ' + fmt(G.best.t) }); marks.push({ s: g.s, color: '#ffffff' }); }
   }
-  if (!cam) cam = { s: p.s, x: p.x, yaw: p.yaw, steer: p.steer, v: p.v, reversing: p.reversing && p.alive, seat: 'driver', color: settings.color, crashAge, scrape: p.scrape, hit: p.alive ? Math.max(0, 1 - (t - p.lastHit) / 0.45) * p.hitPower : 0, hp: p.hp / MAX_HP,
+  if (!cam) cam = { s: p.s, x: p.x, yaw: p.yaw, steer: p.steer, v: p.v, reversing: p.reversing && p.alive, look: p.alive ? -p.beta * 0.4 * Math.min(1, p.drift * 2) : 0, seat: 'driver', color: settings.color, crashAge, scrape: p.scrape, hit: p.alive ? Math.max(0, 1 - (t - p.lastHit) / 0.45) * p.hitPower : 0, hp: p.hp / MAX_HP,
     wipe: G.fx.wipe, arm: 0, flash: flashAmount(myCar()), glare: Math.max(0, (G.fx.glareUntil - nowS()) / 0.5) };
   if (G.racingSelf || G.mode === 'solo') marks.push({ s: p.s, color: settings.color, dead: !p.alive, me: true });
   lastView = cam;
@@ -500,6 +508,10 @@ function drawRace(now, dt, t, inp) {
   const dr = p.alive && !isPassengerView(cam) ? p.draft || 0 : 0;
   $('hud-draft').style.opacity = dr > 0.08 ? Math.min(1, dr * 2) : 0;
   $('hud-draft-fill').style.width = Math.round(dr * 100) + '%';
+  // Drift counter while sliding.
+  const drifting = p.alive && !isPassengerView(cam) && p.driftT > 0.25;
+  $('hud-drift').style.opacity = drifting ? 1 : 0;
+  if (drifting) $('hud-drift').innerHTML = `DRIFT <b>${Math.round(Math.abs(p.beta) * 57.3)}°</b> <span>+${Math.round(p.driftScore)}</span>`;
   drawMiniMap(t, cam, others);
 
   // Sound
@@ -590,7 +602,7 @@ function drawMiniMap(t, cam, others) {
 function pvpBodies(now) {
   const out = [];
   for (const o of racers()) {
-    if (o.st.ph !== 0) continue;
+    if (o.st.ph !== 0 || (o.st.br & 4)) continue;     // a car that just reset can't be hit
     const d = G.disp.get(o.id); if (!d) continue;
     out.push({ key: o.id, s: d.s, x: d.x, psi: o.st.h || 0, vs: d.vs || 0, vx: d.vx || 0 });
   }
@@ -685,7 +697,7 @@ addEventListener('pointerdown', () => { audio.initAudio(); applyVolumes(); }, { 
 /* Browsers pause animation frames in background tabs. Keep the room alive (relaying states, ending races) when the tab is hidden. */
 setInterval(() => {
   if (!document.hidden || !G.net) return;
-  const p = G.p;
-  G.net.tick(G.mode === 'online' && G.racingSelf && p ? { s: p.s, x: p.x, v: p.v, steer: p.steer, h: p.psi, hp: p.hp, ph: p.finished ? 2 : p.alive ? 0 : 1, ft: p.ft, vs: p.vs, vx: p.vx, br: p.reversing ? 2 : p.braking ? 1 : 0 } : null);
+  const p = G.p, t = (performance.now() - G.startAt) / 1000;
+  G.net.tick(G.mode === 'online' && G.racingSelf && p ? { s: p.s, x: p.x, v: p.v, steer: p.steer, h: p.psi, hp: p.hp, ph: p.finished ? 2 : p.alive ? 0 : 1, ft: p.ft, vs: p.vs, vx: p.vx, br: (p.reversing ? 2 : p.braking ? 1 : 0) | (t < p.ghostUntil ? 4 : 0) } : null);
 }, 100);
 window.__gapline = { G, world, knocks };   // for debugging from the browser console

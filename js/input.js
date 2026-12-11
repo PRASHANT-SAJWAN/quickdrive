@@ -10,12 +10,14 @@ let kbSteer = 0, lastDevice = 'keys';
 export const ACTIONS = {
   gas: { label: 'Accelerate', def: 'KeyW', extra: ['ArrowUp'] },
   brake: { label: 'Brake / reverse', def: 'KeyS', extra: ['ArrowDown'] },
+  handbrake: { label: 'Handbrake (drift)', def: 'Space', extra: [] },
   left: { label: 'Steer left', def: 'KeyA', extra: ['ArrowLeft'] },
   right: { label: 'Steer right', def: 'KeyD', extra: ['ArrowRight'] },
   honk: { label: 'Horn', def: 'KeyH', extra: [] },
   flash: { label: 'Flash headlights', def: 'KeyF', extra: [] },
   spray: { label: 'Washer spray (passenger)', def: 'KeyG', extra: [] },
   wipe: { label: 'Wipers and washer', def: 'KeyV', extra: [] },
+  reset: { label: 'Reset car (back on the road)', def: 'KeyT', extra: [] },
   retry: { label: 'Retry (solo)', def: 'KeyR', extra: [] },
 };
 const BIND_KEY = 'gapline-keys';
@@ -73,10 +75,11 @@ function padState(pedals) {
   const steer = Math.abs(ax) > 0.08 ? Math.sign(ax) * ((Math.abs(ax) - 0.08) / 0.92) ** 1.4 : 0;
   const rt = gp.buttons[7] ? gp.buttons[7].value : 0, lt = gp.buttons[6] ? gp.buttons[6].value : 0;
   const a = gp.buttons[0] && gp.buttons[0].pressed;
-  if (pedals === 'axes12') return { steer, gas: pedal(gp, 1), brake: pedal(gp, 2) };
-  if (pedals === 'axes25') return { steer, gas: pedal(gp, 2), brake: pedal(gp, 5) };
-  if (pedals === 'axis1split') { const y = gp.axes[1] || 0; return { steer, gas: Math.max(0, -y), brake: Math.max(0, y) }; }
-  return { steer, gas: Math.max(rt, a ? 1 : 0), brake: lt };
+  const hb = !!((gp.buttons[1] && gp.buttons[1].pressed) || (gp.buttons[5] && gp.buttons[5].pressed));
+  if (pedals === 'axes12') return { steer, gas: pedal(gp, 1), brake: pedal(gp, 2), handbrake: hb };
+  if (pedals === 'axes25') return { steer, gas: pedal(gp, 2), brake: pedal(gp, 5), handbrake: hb };
+  if (pedals === 'axis1split') { const y = gp.axes[1] || 0; return { steer, gas: Math.max(0, -y), brake: Math.max(0, y), handbrake: hb }; }
+  return { steer, gas: Math.max(rt, a ? 1 : 0), brake: lt, handbrake: hb };
 }
 
 /* settings.steerSpeed: how fast the keys turn the wheel (0.5 to 2). */
@@ -89,13 +92,13 @@ export function readInput(settings, dt) {
   kbSteer += Math.max(-rate * dt, Math.min(rate * dt, target - kbSteer));
   if (left || right) lastDevice = 'keys';
 
-  let gas = actionDown('gas') || down('Space') ? 1 : 0, brake = actionDown('brake') ? 1 : 0;
+  let gas = actionDown('gas') ? 1 : 0, brake = actionDown('brake') ? 1 : 0, handbrake = actionDown('handbrake');
   const pad = padState(settings.pedals);
   if (pad) {
     if (pad.steer) lastDevice = 'pad';
-    gas = Math.max(gas, pad.gas); brake = Math.max(brake, pad.brake);
+    gas = Math.max(gas, pad.gas); brake = Math.max(brake, pad.brake); handbrake = handbrake || pad.handbrake;
   }
   const steer = lastDevice === 'pad' && pad ? pad.steer : kbSteer;
-  return { gas, brake, steer: Math.max(-1, Math.min(1, steer)), source: lastDevice };
+  return { gas, brake, handbrake, steer: Math.max(-1, Math.min(1, steer)), source: lastDevice };
 }
 export function isDown(code) { return keys.has(code); }

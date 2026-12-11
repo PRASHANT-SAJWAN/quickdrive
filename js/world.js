@@ -620,7 +620,7 @@ export class World {
       const gh = this.ghost(o.key, o.color, o.name);
       gh.group.visible = !o.hidden;
       this.place(gh.group, o.s, o.x, o.yaw || 0);
-      gh.mat.opacity = o.crashed ? 0.18 : 0.5;
+      gh.mat.opacity = o.crashed ? 0.18 : o.ghosted ? 0.15 + 0.1 * Math.sin(performance.now() / 80) : 0.5;
       gh.tag.visible = Math.abs(o.s - cam.s) < 400;
       const f = o.flash || 0;
       for (const l of gh.lights) { l.scale.setScalar(0.5 + f * 5); l.material.opacity = (this.night ? 0.9 : 0.35) + f * 0.6; }
@@ -654,6 +654,9 @@ export class World {
     shakeY += Math.sin(performance.now() / 60) * 0.004 * sp + (cam.scrape ? (Math.random() - 0.5) * 0.05 * cam.scrape : 0);
     car.rotation.z = roll;
     this.camera.position.set((cam.seat === 'passenger' ? 0.36 : -0.36) + shakeX, 1.18 + shakeY, 0.05);
+    // In a drift the driver looks where the car is going, not where the nose points.
+    this.lookYaw = (this.lookYaw || 0) + ((cam.look || 0) - (this.lookYaw || 0)) * Math.min(1, dt * 6);
+    this.camera.rotation.y = -this.lookYaw;
     const fov = this.baseFov + 16 * sp * sp;
     if (Math.abs(this.camera.fov - fov) > 0.05) { this.camera.fov += (fov - this.camera.fov) * Math.min(1, dt * 4); this.camera.updateProjectionMatrix(); }
 
