@@ -654,9 +654,6 @@ export class World {
     shakeY += Math.sin(performance.now() / 60) * 0.004 * sp + (cam.scrape ? (Math.random() - 0.5) * 0.05 * cam.scrape : 0);
     car.rotation.z = roll;
     this.camera.position.set((cam.seat === 'passenger' ? 0.36 : -0.36) + shakeX, 1.18 + shakeY, 0.05);
-    // In a drift the driver looks where the car is going, not where the nose points.
-    this.lookYaw = (this.lookYaw || 0) + ((cam.look || 0) - (this.lookYaw || 0)) * Math.min(1, dt * 6);
-    this.camera.rotation.y = -this.lookYaw;
     const fov = this.baseFov + 16 * sp * sp;
     if (Math.abs(this.camera.fov - fov) > 0.05) { this.camera.fov += (fov - this.camera.fov) * Math.min(1, dt * 4); this.camera.updateProjectionMatrix(); }
 

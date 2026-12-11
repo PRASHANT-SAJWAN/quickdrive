@@ -25,11 +25,6 @@ Opening `index.html` straight from disk (`file://`) won't work, because browsers
 - **Traffic density:** Light, Normal (default) or Heavy. Heavy is the original spacing; Normal has about 30% fewer cars.
 - **Same traffic every run.** Each road is built from a seed, and every vehicle's position is a function of race time alone, so you can learn where the gaps open. Lanes run at fixed speeds: faster on the left, slower on the right, and oncoming lanes come at you.
 - **Lane changes.** Traffic signals and moves over into the next lane, often just before you reach it, so you can't read the gaps from lane speeds alone. The indicators blink for about 2 seconds first, and a car slowing into a slower lane shows brake lights. Every change is fixed in advance from the road's seed and drops into a gap that stays free, so traffic never drives through itself and every player sees the same moves.
-- **Drifting.** There are two ways in:
-  - the **handbrake** (Space, or gamepad B/RB): the rear wheels lock, the tail steps out and the car slows
-  - **turn, then gas**: steer hard at speed, lift off (or tap the brake), then get back on the gas
-
-  In a drift you steer the slip angle (full lock is about 45°, counter-steering straightens up or flicks the car the other way) and the car slides round the bend. A DRIFT counter shows the angle and score, and the camera looks where the car is going. Hold a drift for over 0.8 s and you get a short burst of speed when it ends. Lifting off, straightening up or slowing right down ends the drift.
 - **Slipstream.** Tuck in behind a car, a van, a truck or another player and the air gets easier: up to 13% more top speed and 60% more pull, strongest right behind a truck, fading out by about 30 m. The boost lingers for a moment after you pull out, so threading through traffic beats cruising an empty lane. A SLIPSTREAM meter shows how much you have.
 - **Turns and U-turns.** Roads have sharper bends and switchbacks: a hairpin one way, a short leg back, then a hairpin the other way. You'll need to brake for them. Yellow chevrons mark tight bends, and the road never crosses itself.
 - **Road works.** Each road has a few work zones, with warning signs ahead, cones along the edge or the centre line, striped barriers, a flashing arrow board and an END ROAD WORK sign.
@@ -60,7 +55,7 @@ Every key in this table except the arrows, Tab and Esc can be rebound in **Setti
 | Key | Action |
 |---|---|
 | W, ↑ | Gas |
-| Space | Handbrake (drift) |
+| Space | Handbrake: a hard stop on top of the brake (no slide) |
 | S, ↓ | Brake. Keep holding once stopped to reverse (up to 45 km/h); gas brakes you out of reverse |
 | A/D, ←/→ | Steer (the wheel recentres when you let go; the car keeps its heading) |
 | Gamepad or wheel | Stick or wheel to steer, RT gas, LT brake, B or RB handbrake. For wheel pedals, pick the axes in Settings |

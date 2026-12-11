@@ -124,9 +124,3 @@ button.small { font-size: 12px; padding: 4px 10px; margin-top: 6px; }
 #hud-map { position: absolute; right: 18px; bottom: 18px; width: 200px; height: 200px; border-radius: 50%; pointer-events: none; }
 #bird { position: absolute; top: 10%; left: -8%; pointer-events: none; filter: drop-shadow(0 2px 2px rgba(0,0,0,.4)); }
 @media (max-width: 700px) { #hud-map { width: 130px; height: 130px; } }
-
-/* Drift counter */
-#hud-drift { position: absolute; bottom: 150px; left: 50%; transform: translateX(-50%); opacity: 0; transition: opacity .15s;
-  font-size: 15px; font-weight: 900; font-style: italic; letter-spacing: .12em; color: #ffcf5a; text-shadow: 0 0 10px rgba(255,170,40,.7); white-space: nowrap; }
-#hud-drift b { font-size: 22px; color: #fff; margin: 0 6px; }
-#hud-drift span { color: #ffe9a8; }

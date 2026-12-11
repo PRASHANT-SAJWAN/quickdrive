@@ -402,7 +402,6 @@ function onEvent(e, t) {
     return;
   }
   if (e.type === 'pass') { audio.passBy(e.gap, e.side, e.rel); return; }
-  if (e.type === 'drift') { feed(`DRIFT ${e.secs.toFixed(1)} s · +${e.score} · BOOST`); audio.whoosh(0.7); G.driftBest = Math.max(G.driftBest || 0, e.score); return; }
   if (e.type === 'near') {
     audio.whoosh(e.gap < 0.3 ? 1 : 0.6);
     if (e.gap < 0.35 && Math.random() < 0.45) audio.trafficHorn((Math.random() - 0.5) * 2);
@@ -466,7 +465,7 @@ function drawRace(now, dt, t, inp) {
     const g = ghostAt(G.best, t);
     if (g && !g.done) { others.push({ key: 'best', s: g.s, x: g.x, yaw: 0, color: '#ffffff', name: 'Best ' + fmt(G.best.t) }); marks.push({ s: g.s, color: '#ffffff' }); }
   }
-  if (!cam) cam = { s: p.s, x: p.x, yaw: p.yaw, steer: p.steer, v: p.v, reversing: p.reversing && p.alive, look: p.alive ? -p.beta * 0.4 * Math.min(1, p.drift * 2) : 0, seat: 'driver', color: settings.color, crashAge, scrape: p.scrape, hit: p.alive ? Math.max(0, 1 - (t - p.lastHit) / 0.45) * p.hitPower : 0, hp: p.hp / MAX_HP,
+  if (!cam) cam = { s: p.s, x: p.x, yaw: p.yaw, steer: p.steer, v: p.v, reversing: p.reversing && p.alive, seat: 'driver', color: settings.color, crashAge, scrape: p.scrape, hit: p.alive ? Math.max(0, 1 - (t - p.lastHit) / 0.45) * p.hitPower : 0, hp: p.hp / MAX_HP,
     wipe: G.fx.wipe, arm: 0, flash: flashAmount(myCar()), glare: Math.max(0, (G.fx.glareUntil - nowS()) / 0.5) };
   if (G.racingSelf || G.mode === 'solo') marks.push({ s: p.s, color: settings.color, dead: !p.alive, me: true });
   lastView = cam;
@@ -508,10 +507,6 @@ function drawRace(now, dt, t, inp) {
   const dr = p.alive && !isPassengerView(cam) ? p.draft || 0 : 0;
   $('hud-draft').style.opacity = dr > 0.08 ? Math.min(1, dr * 2) : 0;
   $('hud-draft-fill').style.width = Math.round(dr * 100) + '%';
-  // Drift counter while sliding.
-  const drifting = p.alive && !isPassengerView(cam) && p.driftT > 0.25;
-  $('hud-drift').style.opacity = drifting ? 1 : 0;
-  if (drifting) $('hud-drift').innerHTML = `DRIFT <b>${Math.round(Math.abs(p.beta) * 57.3)}°</b> <span>+${Math.round(p.driftScore)}</span>`;
   drawMiniMap(t, cam, others);
 
   // Sound

@@ -10,7 +10,7 @@ let kbSteer = 0, lastDevice = 'keys';
 export const ACTIONS = {
   gas: { label: 'Accelerate', def: 'KeyW', extra: ['ArrowUp'] },
   brake: { label: 'Brake / reverse', def: 'KeyS', extra: ['ArrowDown'] },
-  handbrake: { label: 'Handbrake (drift)', def: 'Space', extra: [] },
+  handbrake: { label: 'Handbrake (hard stop)', def: 'Space', extra: [] },
   left: { label: 'Steer left', def: 'KeyA', extra: ['ArrowLeft'] },
   right: { label: 'Steer right', def: 'KeyD', extra: ['ArrowRight'] },
   honk: { label: 'Horn', def: 'KeyH', extra: [] },
@@ -87,8 +87,8 @@ export function readInput(settings, dt) {
   const left = actionDown('left'), right = actionDown('right');
   const target = (right ? 1 : 0) - (left ? 1 : 0);
   const sp = settings.steerSpeed || 1;
-  // Faster wheel than before: about 0.3 s to full lock, quicker back to centre and when reversing.
-  const rate = target === 0 ? 7 : (kbSteer !== 0 && Math.sign(target) !== Math.sign(kbSteer) ? 9 : 3.4 * sp);
+  // A quick wheel: about 0.2 s to full lock, quicker still back to centre and when switching sides.
+  const rate = target === 0 ? 8 : (kbSteer !== 0 && Math.sign(target) !== Math.sign(kbSteer) ? 11 : 4.6 * sp);
   kbSteer += Math.max(-rate * dt, Math.min(rate * dt, target - kbSteer));
   if (left || right) lastDevice = 'keys';
 
