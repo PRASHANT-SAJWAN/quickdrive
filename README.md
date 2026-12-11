@@ -23,6 +23,7 @@ Opening `index.html` straight from disk (`file://`) won't work, because browsers
   - **Bumper:** hit anything you like. Impacts slow and spin you, but the run never ends.
 - **Traffic density:** Light, Normal (default) or Heavy. Heavy is the original spacing; Normal has about 30% fewer cars.
 - **Same traffic every run.** Each road is built from a seed, and every vehicle's position is a function of race time alone, so you can learn where the gaps open. Lanes run at fixed speeds: faster on the left, slower on the right, and oncoming lanes come at you.
+- **Random-looking traffic.** Cars come in packs of 2–4, as lone cars and with the odd long gap, and each one sits a little off its lane centre. The lanes next to the rails are busier, and their cars hug the rail, so the edges are no free way through. The strip between the outer lane and the rail is too narrow for a car.
 - **Roads:** Sunset Causeway (4 lanes), Neon Interchange (5 lanes at night), Canyon Two-Way (2 + 2 oncoming), Concrete Underpass (3 lanes between retaining walls, under overpasses and through a lit tunnel), Whiteout Pass (3 + 1 oncoming, hills), and a Daily Road generated from the date.
 - **Inside the car:**
   - a textured dashboard with live speed and RPM gauges, gear and car health
@@ -47,7 +48,7 @@ Every key in this table except Space, the arrows, Tab and Esc can be rebound in 
 | Key | Action |
 |---|---|
 | W, ↑, Space | Gas |
-| S, ↓ | Brake |
+| S, ↓ | Brake. Keep holding once stopped to reverse (up to 45 km/h); gas brakes you out of reverse |
 | A/D, ←/→ | Steer (the wheel recentres when you let go; the car keeps its heading) |
 | Gamepad or wheel | Stick or wheel to steer, RT gas, LT brake. For wheel pedals, pick the axes in Settings |
 | R | Restart (solo) |

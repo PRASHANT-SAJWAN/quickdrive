@@ -21,7 +21,7 @@ const applyVolumes = () => audio.setVolumes(settings.sfx, settings.music);
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const fmt = t => { t = Math.max(0, t); const m = Math.floor(t / 60), s = t - m * 60; return `${m}:${s < 10 ? '0' : ''}${s.toFixed(2)}`; };
 const km = s => (Math.max(0, s) / 1000).toFixed(2) + ' km';
-const bestKey = def => `gapline-best-${def.seed}-${def.mode || 'damage'}-${def.density || 'normal'}`;
+const bestKey = def => `gapline-best-v2-${def.seed}-${def.mode || 'damage'}-${def.density || 'normal'}`;
 const knocks = new Knocks();
 
 const world = new World($('view'));
@@ -308,10 +308,20 @@ function frame() {
 function idle(dt) {
   if (!G.trk) loadTrack(trackList()[0]);
   G.idleT += dt;
-  const trk = G.trk, loop = (trk.L - 400) / 40, it = G.idleT % loop, s = it * 40 + 200;
-  const x = trk.W / 2 + 0.9;   // on the hard shoulder, passing the traffic
+  // Ride in the fast lane, in its widest gap: cars in a lane share one speed, so the gap never closes.
+  const trk = G.trk, lane = trk.lanes[trk.def.onc];
+  if (!G.idleGap || G.idleGap.trk !== trk) {
+    let best = 0, mid = 200;
+    for (let k = 1; k < lane.s0.length && lane.s0[k] < trk.L * 0.5; k++) {
+      const gap = lane.s0[k] - lane.s0[k - 1];
+      if (gap > best && lane.s0[k - 1] > 100) { best = gap; mid = (lane.s0[k] + lane.s0[k - 1]) / 2; }
+    }
+    G.idleGap = { trk, mid };
+  }
+  const loop = (trk.L - G.idleGap.mid - 200) / lane.v, it = G.idleT % loop, s = G.idleGap.mid + it * lane.v;
+  const x = lane.x;
   lastView = { s, x };
-  world.render({ t: it, cam: { s, x, yaw: 0, steer: 0, v: 40, seat: 'driver', color: settings.color, wipe: -1 }, others: [], vmax: trk.def.vmax,
+  world.render({ t: it, cam: { s, x, yaw: 0, steer: 0, v: lane.v, seat: 'driver', color: settings.color, wipe: -1 }, others: [], vmax: trk.def.vmax,
     info: { kmh: 144, rpm: 0.62, gear: 'G4', hp: 1, track: trk.def.name, pos: '', time: '', progress: s / trk.L, music: 0.3, accent: settings.color } }, dt);
   $('wind').style.opacity = 0;
 }
@@ -438,14 +448,14 @@ function drawRace(now, dt, t, inp) {
     const g = ghostAt(G.best, t);
     if (g && !g.done) { others.push({ key: 'best', s: g.s, x: g.x, yaw: 0, color: '#ffffff', name: 'Best ' + fmt(G.best.t) }); marks.push({ s: g.s, color: '#ffffff' }); }
   }
-  if (!cam) cam = { s: p.s, x: p.x, yaw: p.yaw, steer: p.steer, v: p.v, seat: 'driver', color: settings.color, crashAge, scrape: p.scrape, hit: p.alive ? Math.max(0, 1 - (t - p.lastHit) / 0.45) * p.hitPower : 0, hp: p.hp / MAX_HP,
+  if (!cam) cam = { s: p.s, x: p.x, yaw: p.yaw, steer: p.steer, v: p.v, reversing: p.reversing && p.alive, seat: 'driver', color: settings.color, crashAge, scrape: p.scrape, hit: p.alive ? Math.max(0, 1 - (t - p.lastHit) / 0.45) * p.hitPower : 0, hp: p.hp / MAX_HP,
     wipe: G.fx.wipe, arm: 0, flash: flashAmount(myCar()), glare: Math.max(0, (G.fx.glareUntil - nowS()) / 0.5) };
   if (G.racingSelf || G.mode === 'solo') marks.push({ s: p.s, color: settings.color, dead: !p.alive, me: true });
   lastView = cam;
 
   updateWipers(dt);
   const v01i = Math.min(1, cam.v / trk.def.vmax), gearF = Math.min(4.999, v01i * 5);
-  const info = { kmh: cam.v * 3.6, rpm: cam.v < 0.5 ? 0.12 : 0.25 + (gearF % 1) * 0.7, gear: cam.v < 0.5 ? 'N' : 'G' + (Math.floor(gearF) + 1),
+  const info = { kmh: cam.v * 3.6, rpm: cam.v < 0.5 ? 0.12 : cam.reversing ? 0.25 + v01i * 2.5 : 0.25 + (gearF % 1) * 0.7, gear: cam.reversing ? 'R' : cam.v < 0.5 ? 'N' : 'G' + (Math.floor(gearF) + 1),
     hp: cam.hp ?? 1, track: G.def.name, pos: $('hud-pos').textContent || (G.mode === 'solo' ? 'SOLO' : ''), time: $('hud-time').textContent,
     progress: cam.s / L, music: G.musicI || 0, accent: cam.color };
   world.render({ t: Math.max(t, 0), cam, others, vmax: trk.def.vmax, info, knocks }, dt);
@@ -479,7 +489,7 @@ function drawRace(now, dt, t, inp) {
   // Sound
   const drivingSelf = p.alive && (G.mode === 'solo' || G.racingSelf);
   const v01 = Math.min(1, cam.v / trk.def.vmax);
-  audio.updateEngine(v01, drivingSelf ? inp.gas : 0.3, drivingSelf ? p.scrape : 0, drivingSelf ? p.slip : 0);
+  audio.updateEngine(v01, drivingSelf ? (p.reversing ? inp.brake : inp.gas) : 0.3, drivingSelf ? p.scrape : 0, drivingSelf ? p.slip : 0);
   // The music builds over the run: progress unlocks layers, and speed pushes them further.
   G.musicI = t < 0 ? 0.1 : Math.min(1, 0.12 + (cam.s / L) * 0.6 + v01 * 0.38);
   audio.setIntensity(G.musicI);

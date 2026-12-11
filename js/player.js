@@ -16,6 +16,7 @@ const WHEELBASE = 2.6;
 const GRIP = 22;                  // tyre grip: maximum sideways acceleration (m/s²)
 const ACCEL = 18;
 const RESTITUTION = 0.3;
+const REVERSE_MAX = 12.5, REVERSE_ACCEL = 7;   // m/s, m/s²
 const MASS = { player: 1.4, 0: 1.3, 1: 2.0, 2: 8.0 };   // tonnes: player, car, van, truck
 const HL = PLAYER_BOX.len / 2, HW = PLAYER_BOX.wid / 2;
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
@@ -81,11 +82,17 @@ export function stepPlayer(p, inp, trk, t, dt, ev, ctx = {}) {
   let vf = p.vs * c + p.vx * sn, vl = -p.vs * sn + p.vx * c;
 
   // Engine and brakes act along the car.
-  if (gas > 0 && vf < vmax) vf += gas * ACCEL * (1 - Math.max(0, vf / vmax) ** 2) * dt;
-  else vf -= Math.sign(vf) * Math.min(Math.abs(vf), (1.5 + Math.abs(vf) * 0.02) * dt);
-  if (brake > 0) vf -= Math.sign(vf) * Math.min(Math.abs(vf), brake * 26 * dt);
+  // Brake slows you down; keep holding it once stopped and the car reverses (up to 45 km/h).
+  // Gas while rolling backwards brakes first, then drives forward.
+  if (gas > 0 && vf < -0.3) vf += Math.min(-vf, gas * 26 * dt);
+  else if (gas > 0 && vf < vmax) vf += gas * ACCEL * (1 - Math.max(0, vf / vmax) ** 2) * dt;
+  else if (!(brake > 0 && vf <= 0.3)) vf -= Math.sign(vf) * Math.min(Math.abs(vf), (1.5 + Math.abs(vf) * 0.02) * dt);
+  if (brake > 0) {
+    if (vf > 0.3) vf -= Math.min(vf, brake * 26 * dt);
+    else if (!(gas > 0)) vf = Math.max(-REVERSE_MAX, vf - brake * REVERSE_ACCEL * (1 - Math.max(0, -vf / REVERSE_MAX) ** 2) * dt);
+  }
+  p.reversing = vf < -0.3;
   if (p.finished) vf = Math.max(vf, 18);
-  vf = Math.max(-5, vf);
 
   // Steering: the wheel angle shrinks with speed; grip caps the turn rate. Yaw follows quickly unless sliding.
   p.steer = steer;
@@ -141,7 +148,7 @@ export function stepPlayer(p, inp, trk, t, dt, ev, ctx = {}) {
     const key = lane.i * 100000 + idx;
     if (ctx.knocks && ctx.knocks.has(key)) return;
     const ty = lane.type[idx], veh = VEHICLES[ty];
-    bodies.push({ kind: 'traffic', key, lane, idx, type: ty, col: lane.col[idx], s: cs, x: lane.x, psi: lane.dir > 0 ? 0 : Math.PI,
+    bodies.push({ kind: 'traffic', key, lane, idx, type: ty, col: lane.col[idx], s: cs, x: lane.x + lane.off[idx], psi: lane.dir > 0 ? 0 : Math.PI,
       vs: lane.dir * lane.v, vx: 0, r: 0, hl: veh.len / 2 * 0.97, hw: veh.wid / 2 * 0.95, m: MASS[ty], dir: lane.dir });
   });
   if (ctx.knocks) ctx.knocks.forEachNear(t, p.s - 25, p.s + 25, trk, (e, q) => {

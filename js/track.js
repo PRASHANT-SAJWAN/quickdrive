@@ -6,7 +6,7 @@
 import { mulberry32, hashStr } from './rng.js';
 
 export const LANE_W = 3.6;      // lane width (m)
-export const SHOULDER = 1.8;    // hard shoulder on each side, inside the rails (m)
+export const SHOULDER = 0.9;    // strip between the outer lane and the rail (m): too narrow to squeeze a car past traffic
 export const STEP = 2;          // centre-line sample spacing (m)
 export const S_MIN = -200;      // road starts this far behind the start line
 export const RUNOUT = 900;      // road continues this far past the finish
@@ -61,6 +61,8 @@ function dailyTrack() {
     vmax: 70 + Math.round(r() * 8), blurb: 'A new road every day. Same traffic for everyone, until midnight.' };
 }
 /* Traffic density: the gaps between cars are divided by this. 'heavy' is the original spacing. */
+/* Gaps between packs are stretched by this, so packs do not add cars overall. */
+const SPREAD = 1.9;
 export const DENSITY = { light: 0.5, normal: 0.7, heavy: 1 };
 export const MODES = {
   classic: { name: 'Crash & stop', blurb: 'Touch any vehicle and your run is over.' },
@@ -105,16 +107,31 @@ export function buildTrack(def) {
     const dens = DENSITY[def.density] || DENSITY.normal;
     const gmin = def.gapMin * (onc ? 1.5 : 1) / dens, gmax = def.gapMax * (onc ? 1.7 : 1) / dens;
     const sEnd = onc ? L + v * TMAX + 200 : L + 300;
-    const s0 = [], type = [], col = [];
-    let cursor = 60 + rng() * gmin;   // traffic holds still during the countdown (see main.js)
+    // Edge lanes (next to a rail) get more cars, so the sides of the road are not an easy way through.
+    const edgeLane = i === 0 || i === nl - 1, outward = i === 0 ? -1 : i === nl - 1 ? 1 : 0;
+    const laneGap = edgeLane ? 0.75 : 1;
+    const s0 = [], type = [], col = [], off = [];
+    let cursor = 60 + rng() * gmin, pack = 0;   // traffic holds still during the countdown (see main.js)
     while (cursor < sEnd) {
       const r = rng();
       const t = allowTruck && r < 0.14 ? 2 : r < 0.32 ? 1 : 0;
-      const half = VEHICLES[t].len / 2;
+      const veh = VEHICLES[t], half = veh.len / 2;
+      // Where in the lane the car sits: a little random drift, and edge-lane cars hug the rail side.
+      const room = LANE_W / 2 - veh.wid / 2 - 0.12;
+      off.push(Math.max(-room, Math.min(room, (rng() - 0.5) * 0.8 + outward * 0.35)));
       s0.push(cursor + half); type.push(t); col.push(Math.floor(rng() * PALETTE.length));
-      cursor += half * 2 + gmin + Math.pow(rng(), 1.6) * (gmax - gmin);
+      // Random spacing: sometimes a pack of 2-4 cars close together, sometimes a lone car, now and then a long gap.
+      let gap;
+      if (pack > 0) { pack--; gap = gmin * (0.45 + rng() * 0.5); }
+      else {
+        const roll = rng();
+        if (roll < 0.28) { pack = 1 + Math.floor(rng() * 3); gap = gmin * (0.5 + rng() * 0.5); }
+        else if (roll < 0.36) gap = gmax * (1 + rng() * 0.8) * SPREAD;
+        else gap = (gmin + Math.pow(rng(), 1.6) * (gmax - gmin)) * SPREAD;
+      }
+      cursor += half * 2 + gap * laneGap;
     }
-    lanes.push({ i, x: -W / 2 + LANE_W * (i + 0.5), dir, v, s0: Float32Array.from(s0), type: Uint8Array.from(type), col: Uint8Array.from(col) });
+    lanes.push({ i, x: -W / 2 + LANE_W * (i + 0.5), dir, v, s0: Float32Array.from(s0), type: Uint8Array.from(type), col: Uint8Array.from(col), off: Float32Array.from(off) });
   }
 
   const trk = {

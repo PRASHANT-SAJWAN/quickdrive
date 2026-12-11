@@ -461,7 +461,7 @@ export class World {
     trk.forEachNear(view.t, cam.s - 90, cam.s + 780, (lane, idx, cs) => {
       const ty = lane.type[idx], c = counts[ty];
       if (c >= CAP || (knocks && knocks.has(lane.i * 100000 + idx))) return;
-      this.place(dummy, cs, lane.x, lane.dir > 0 ? 0 : Math.PI, lane.dir);
+      this.place(dummy, cs, lane.x + lane.off[idx], lane.dir > 0 ? 0 : Math.PI, lane.dir);
       const T = this.traffic[ty];
       T.body.setMatrixAt(c, dummy.matrix); T.dark.setMatrixAt(c, dummy.matrix); T.lights.setMatrixAt(c, dummy.matrix);
       T.body.setColorAt(c, this.palette[lane.col[idx]]);
