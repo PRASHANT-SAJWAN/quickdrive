@@ -12,7 +12,7 @@ const POINTS = [10, 7, 5, 4, 3, 2, 1];
 const ACTS = ['honk', 'flash', 'spray'];
 const START_DELAY = 4000;      // ms from "start" to green light
 const AFTER_FIRST = 12000;     // ms the others get after the winner crosses the line
-const SEND_MS = 50;
+const SEND_MS = 33;      // ~30 updates a second, so player-vs-player contact feels immediate
 
 let peerLoading = null;
 function loadPeerJs() {
@@ -45,7 +45,7 @@ export function describeError(e) {
   return 'Could not connect: ' + m;
 }
 
-/* h: { onLobby(net), onStart({ r, def, startAt, racing }), onStates(list), onEnd(standings), onAct(fromId, kind, carId), onClosed(reason) } */
+/* h: { onLobby(net), onStart({ r, def, startAt, racing }), onStates(list), onEnd(standings), onAct(fromId, kind, carId), onKnock(knock), onClosed(reason) } */
 export class Net {
   constructor(h) {
     this.h = h; this.isHost = false; this.peer = null; this.id = ''; this.code = '';
@@ -54,6 +54,7 @@ export class Net {
     this.conn = null;             // guest only: connection to the host
     this.status = 'lobby'; this.race = null; this.raceNo = 0; this.trackId = 'causeway';
     this.rtt = 120; this.lastSend = 0; this.lastPing = 0; this.left = false;
+    this.opts = { mode: 'damage', density: 'normal', pvp: true };
   }
 
   /* ---------- host ---------- */
@@ -85,12 +86,15 @@ export class Net {
       this.conns.set(id, c);
       this.players.set(id, { id, name: String(m.name || 'Player').slice(0, 14), color: String(m.color || '#ffffff').slice(0, 7), pts: 0, st: null, passenger: !!m.passenger });
       this.sendLobby();
-      if (this.race && !this.race.ended) c.send({ t: 'start', r: this.race.r, def: this.race.def, delay: this.race.startAt - performance.now(), racers: [...this.race.racers] });
+      if (this.race && !this.race.ended) c.send({ t: 'start', r: this.race.r, def: this.race.def, delay: this.race.startAt - performance.now(), racers: [...this.race.racers], spawns: this.race.spawns });
     } else if (m.t === 'st' && p && this.race && m.r === this.race.r && this.race.racers.has(id)) {
-      p.st = { s: +m.s || 0, x: +m.x || 0, v: +m.v || 0, steer: +m.steer || 0, h: +m.h || 0, hp: +m.hp || 0, ph: m.ph | 0, ft: +m.ft || 0, at: performance.now() };
+      p.st = { s: +m.s || 0, x: +m.x || 0, v: +m.v || 0, steer: +m.steer || 0, h: +m.h || 0, hp: +m.hp || 0, ph: m.ph | 0, ft: +m.ft || 0, vs: +m.vs || 0, vx: +m.vx || 0, at: performance.now() };
     } else if (m.t === 'act' && p && ACTS.includes(m.k)) {
       this.broadcast({ t: 'act', from: id, k: m.k, car: String(m.car || '') });
       this.h.onAct(id, m.k, String(m.car || ''));
+    } else if (m.t === 'knock' && p && this.race && m.r === this.race.r && validKnock(m.k)) {
+      this.broadcast({ t: 'knock', r: m.r, k: m.k }, id);
+      this.h.onKnock(m.k);
     } else if (m.t === 'role' && p) {
       p.passenger = !!m.passenger; this.sendLobby();
     } else if (m.t === 'ping') c.send({ t: 'pong', c: m.c });
@@ -103,22 +107,27 @@ export class Net {
   }
   roster() { return [...this.players.values()].map(p => ({ id: p.id, name: p.name, color: p.color, pts: p.pts, passenger: !!p.passenger })); }
   sendLobby() {
-    this.broadcast({ t: 'lobby', players: this.roster(), status: this.status, trackId: this.trackId, host: this.id });
+    this.broadcast({ t: 'lobby', players: this.roster(), status: this.status, trackId: this.trackId, host: this.id, opts: this.opts });
     this.h.onLobby(this);
   }
   setTrack(id) { this.trackId = id; if (this.isHost) this.sendLobby(); }
-  broadcast(m) { for (const c of this.conns.values()) if (c.open) c.send(m); }
+  setOpts(o) { Object.assign(this.opts, o); if (this.isHost) this.sendLobby(); }
+  broadcast(m, except) { for (const [id, c] of this.conns) if (c.open && id !== except) c.send(m); }
 
-  startRace(def, startX) {
+  /* def: the road plus mode, density and pvp. grid: start slots from the track; players get random ones. */
+  startRace(def, grid) {
     const r = ++this.raceNo, startAt = performance.now() + START_DELAY;
     const racers = [...this.players.values()].filter(p => !p.passenger).map(p => p.id);
     if (!racers.length) return false;
     this.race = { r, def, startAt, racers: new Set(racers), firstFinish: 0, ended: false };
-    for (const p of this.players.values()) p.st = this.race.racers.has(p.id) ? { s: 0, x: startX, v: 0, steer: 0, h: 0, hp: 100, ph: 0, ft: 0 } : null;
+    const slots = grid.slice().sort(() => Math.random() - 0.5), spawns = {};
+    racers.forEach((id, i) => { spawns[id] = slots[i % slots.length]; });
+    this.race.spawns = spawns;
+    for (const p of this.players.values()) p.st = this.race.racers.has(p.id) ? { s: spawns[p.id].s, x: spawns[p.id].x, v: 0, steer: 0, h: 0, hp: 100, ph: 0, ft: 0, vs: 0, vx: 0 } : null;
     this.status = 'race';
     this.sendLobby();
-    this.broadcast({ t: 'start', r, def, delay: START_DELAY, racers });
-    this.h.onStart({ r, def, startAt, racing: this.race.racers.has(this.id) });
+    this.broadcast({ t: 'start', r, def, delay: START_DELAY, racers, spawns });
+    this.h.onStart({ r, def, startAt, racing: this.race.racers.has(this.id), spawn: spawns[this.id] });
     return true;
   }
 
@@ -144,19 +153,20 @@ export class Net {
     if (!m || typeof m !== 'object') return;
     if (m.t === 'lobby') {
       this.players = new Map(m.players.map(p => [p.id, { ...p, st: (this.players.get(p.id) || {}).st || null }]));
-      this.status = m.status; this.trackId = m.trackId; this.hostId = m.host;
+      this.status = m.status; this.trackId = m.trackId; this.hostId = m.host; if (m.opts) this.opts = m.opts;
       this.h.onLobby(this);
     } else if (m.t === 'start') {
       // The message spent about half a round trip on the wire.
       const startAt = performance.now() + m.delay - this.rtt / 2;
       this.race = { r: m.r, def: m.def, startAt, ended: false };
       for (const p of this.players.values()) p.st = null;
-      this.h.onStart({ r: m.r, def: m.def, startAt, racing: (m.racers || []).includes(this.id) });
+      this.h.onStart({ r: m.r, def: m.def, startAt, racing: (m.racers || []).includes(this.id), spawn: (m.spawns || {})[this.id] });
     } else if (m.t === 'ps') {
       if (!this.race || m.r !== this.race.r) return;
-      for (const [id, s, x, v, steer, ph, ft, h, hp] of m.p) {
+      for (const [id, s, x, v, steer, ph, ft, h, hp, vs, vx] of m.p) {
         const p = this.players.get(id);
-        if (p) p.st = { s, x, v, steer, ph, ft, h, hp, at: performance.now() };
+        if (p && id !== this.id) p.st = { s, x, v, steer, ph, ft, h, hp, vs, vx, at: performance.now() };
+        else if (p) p.st = { s, x, v, steer, ph, ft, h, hp, vs, vx, at: performance.now() };
       }
       this.h.onStates(this);
     } else if (m.t === 'end') {
@@ -164,6 +174,7 @@ export class Net {
       this.status = 'lobby';
       this.h.onEnd(m.standings);
     } else if (m.t === 'act') this.h.onAct(m.from, m.k, m.car);
+    else if (m.t === 'knock') { if (this.race && m.r === this.race.r && validKnock(m.k)) this.h.onKnock(m.k); }
     else if (m.t === 'pong') { const rtt = performance.now() - m.c; this.rtt = this.rtt * 0.7 + rtt * 0.3; }
     else if (m.t === 'full') this.h.onClosed('That room is full (12 players).');
   }
@@ -176,7 +187,7 @@ export class Net {
       if (now - this.lastPing > 2000) this.ping();
       if (me && this.race && !this.race.ended && now - this.lastSend > SEND_MS && this.conn && this.conn.open) {
         this.lastSend = now;
-        this.conn.send({ t: 'st', r: this.race.r, s: r2(me.s), x: r2(me.x), v: r2(me.v), steer: r2(me.steer), h: r3(me.h), hp: Math.round(me.hp), ph: me.ph, ft: r2(me.ft) });
+        this.conn.send({ t: 'st', r: this.race.r, s: r2(me.s), x: r2(me.x), v: r2(me.v), steer: r2(me.steer), h: r3(me.h), hp: Math.round(me.hp), ph: me.ph, ft: r2(me.ft), vs: r2(me.vs), vx: r2(me.vx) });
       }
       return;
     }
@@ -187,7 +198,7 @@ export class Net {
     if (now - this.lastSend < SEND_MS) return;
     this.lastSend = now;
     const list = [];
-    for (const p of this.players.values()) if (p.st && race.racers.has(p.id)) list.push([p.id, r2(p.st.s), r2(p.st.x), r2(p.st.v), r2(p.st.steer), p.st.ph, r2(p.st.ft), r3(p.st.h || 0), Math.round(p.st.hp ?? 100)]);
+    for (const p of this.players.values()) if (p.st && race.racers.has(p.id)) list.push([p.id, r2(p.st.s), r2(p.st.x), r2(p.st.v), r2(p.st.steer), p.st.ph, r2(p.st.ft), r3(p.st.h || 0), Math.round(p.st.hp ?? 100), r2(p.st.vs || 0), r2(p.st.vx || 0)]);
     this.broadcast({ t: 'ps', r: race.r, p: list });
     this.h.onStates(this);
 
@@ -220,6 +231,12 @@ export class Net {
     if (this.isHost) { this.broadcast({ t: 'act', from: this.id, k, car }); this.h.onAct(this.id, k, car); }
     else if (this.conn && this.conn.open) this.conn.send({ t: 'act', k, car });
   }
+  /* A traffic vehicle was knocked off its lane (see knocks.js). Everyone simulates it from this one event. */
+  knock(k) {
+    if (!this.race) return;
+    if (this.isHost) this.broadcast({ t: 'knock', r: this.race.r, k });
+    else if (this.conn && this.conn.open) this.conn.send({ t: 'knock', r: this.race.r, k });
+  }
   setPassenger(on) {
     this.passenger = on;
     if (this.isHost) { const me = this.players.get(this.id); if (me) me.passenger = on; this.sendLobby(); }
@@ -232,3 +249,6 @@ export class Net {
   }
 }
 const r2 = v => Math.round(v * 100) / 100, r3 = v => Math.round(v * 1000) / 1000;
+function validKnock(k) {
+  return k && typeof k === 'object' && ['key', 't0', 'type', 'col', 'dir', 's', 'x', 'psi', 'vs', 'vx', 'r'].every(f => Number.isFinite(k[f])) && k.type >= 0 && k.type <= 2;
+}

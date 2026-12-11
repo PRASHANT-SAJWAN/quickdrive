@@ -15,11 +15,15 @@ Opening `index.html` straight from disk (`file://`) won't work, because browsers
 ## How it plays
 
 - **Free steering.** You turn the steering wheel (A/D or ←/→, or a gamepad stick) and the car turns at a rate set by speed and grip. Nothing lines you up with a lane, and the road bends under you, so you have to steer through curves. There is no mouse steering.
-- **Damage.** Your car has 100 health.
-  - Side swipes, light bumps and rail hits push you about and cost health, but you keep driving.
-  - A hard impact wrecks the car and ends your run: rear-ending traffic with a big speed difference (about 60 km/h or more), a head-on with an oncoming car, or running out of health.
+- **Real impacts.** The car can slide and spin: hard steering, a clipped corner or a PIT-style nudge from another car can turn it round. Hits push both vehicles by their mass (a truck barely moves, a hatchback goes flying).
+- **Traffic reacts.** A vehicle you hit is knocked off its lane. It slides, spins and brakes to a stop, stays on the road as an obstacle for a while, and can be hit again.
+- **Three collision modes**, picked in the solo menu or by the host in the lobby:
+  - **Crash & stop:** touching any vehicle ends your run (rails just bounce you).
+  - **Damage** (default): your car has 100 health. Swipes, bumps and rail hits cost health and you keep driving. A hard impact (about 60 km/h closing speed) or running out of health wrecks the car.
+  - **Bumper:** hit anything you like. Impacts slow and spin you, but the run never ends.
+- **Traffic density:** Light, Normal (default) or Heavy. Heavy is the original spacing; Normal has about 30% fewer cars.
 - **Same traffic every run.** Each road is built from a seed, and every vehicle's position is a function of race time alone, so you can learn where the gaps open. Lanes run at fixed speeds: faster on the left, slower on the right, and oncoming lanes come at you.
-- **Roads:** Sunset Causeway (4 lanes), Neon Interchange (5 lanes at night), Canyon Two-Way (2 + 2 oncoming), Whiteout Pass (3 + 1 oncoming, hills), and a Daily Road generated from the date.
+- **Roads:** Sunset Causeway (4 lanes), Neon Interchange (5 lanes at night), Canyon Two-Way (2 + 2 oncoming), Concrete Underpass (3 lanes between retaining walls, under overpasses and through a lit tunnel), Whiteout Pass (3 + 1 oncoming, hills), and a Daily Road generated from the date.
 - **Inside the car:**
   - a textured dashboard with live speed and RPM gauges, gear and car health
   - an infotainment screen showing the road, your position and progress, with a music visualiser
@@ -29,13 +33,16 @@ Opening `index.html` straight from disk (`file://`) won't work, because browsers
   - **cracks in the windscreen** as you take damage
 - **Wind at speed:** streaks rush past the car, wind lines sweep in at the screen edges, the view widens and the car buffets near top speed.
 - **Solo:** best times and a ghost of your best run are saved in the browser. The HUD shows how far ahead of or behind your best you are. R restarts instantly.
-- **Online:** first across the line wins. If nobody finishes, whoever got furthest wins. Others get 12 seconds after the winner finishes. Points per race are 10, 7, 5, 4, 3, 2 and 1, totalled in the lobby. Cars pass through each other, so only traffic and rails can hurt you. When you wreck, you ride in another player's passenger seat (Tab to switch). You can also tick **Ride as passenger** in the lobby to only ride along. Passengers can:
+- **Online:** first across the line wins. If nobody finishes, whoever got furthest wins. Others get 12 seconds after the winner finishes. Points per race are 10, 7, 5, 4, 3, 2 and 1, totalled in the lobby. Player cars collide in real time (the host can turn this off): you can bump, block and PIT each other. The grid is shuffled each race, so you might start in any lane, on the front row or a row behind. When you wreck, you ride in another player's passenger seat (Tab to switch). You can also tick **Ride as passenger** in the lobby to only ride along. Passengers can:
   - **H** honk. The driver hears it from their back seat.
   - **F** flash the headlights. The driver ahead sees the glare in their mirror.
   - **G** hang an arm out of the window and spray washer fluid onto the windscreen of the nearest car behind, within 45 m. That driver's view smears until the wipers clear it, about half per sweep.
+- **Sound:** an engine with a six-speed gearbox (shift cuts, turbo blow-off and exhaust crackle when you lift off), tyre squeal when you slide, road and wind roar, stereo pass-by whooshes, traffic horns when you squeeze past, and metal crunch, panel ring and breaking glass on impacts, panned to the side you were hit on.
 - **Music** builds through the run: layers come in as you get further down the road and as you go faster.
 
 ### Controls
+
+Every key in this table except Space, the arrows, Tab and Esc can be rebound in **Settings → Keys**. Click an action, then press the new key. The bindings are saved in the browser (localStorage).
 
 | Key | Action |
 |---|---|
@@ -62,7 +69,9 @@ Opening `index.html` straight from disk (`file://`) won't work, because browsers
 
 - The room code becomes the host's peer ID on the free public PeerJS server (`0.peerjs.com`). That server only introduces browsers to each other. Game traffic then goes directly between browsers.
 - **Traffic is never sent.** Every browser builds the road and traffic from the track's seed. The host sends the start time, with a round-trip correction, so all players see the same cars in the same places.
-- Each player simulates their own car and sends position, heading, speed and health 20 times a second. The host relays everyone's state and decides when the race ends.
+- **Knocked traffic is one event.** When you hit a vehicle, your browser sends `{ which car, when, where, velocity, spin }`. Every browser then runs the same slide-to-a-stop maths from it, so everyone sees the same wreck without streaming positions.
+- **Player collisions:** each player simulates their own car and sends position, heading, velocity and health about 30 times a second. Every browser checks its own car against the others and only moves its own, so a contact is felt on both sides with no extra messages.
+- The host picks the start grid slots at random and sends them with the start signal. The host relays everyone's state and decides when the race ends.
 - Invite link: `…/?room=CODE`. A friend can't open your `localhost` link, so host the game somewhere public (for example GitHub Pages) to play over the internet.
 - If the host leaves, the room closes. Nothing is stored on any server.
 
@@ -73,12 +82,13 @@ Opening `index.html` straight from disk (`file://`) won't work, because browsers
 | `index.html`, `css/game.css` | Page, menus and HUD |
 | `js/main.js` | Game loop, menus, solo and online race flow, HUD |
 | `js/track.js` | Track definitions, the road's centre line, seeded traffic |
-| `js/player.js` | Car physics: free steering, grip, collisions and damage |
+| `js/player.js` | Car physics: free steering, grip and sliding, impulse collisions, the three modes |
+| `js/knocks.js` | Traffic that has been hit: slide, spin and stop from a single shared event |
 | `js/world.js` | three.js view: themes, road, scenery, instanced traffic, other players' cars (headlight flashes, spray) |
 | `js/cockpit.js` | The car's interior: gauges, screen, wheel and hands, mirrors, glass cracks and smear, wipers, passenger arm, wind streaks |
 | `js/net.js` | PeerJS rooms, host relay, race start and standings |
 | `js/audio.js` | Synthesised engine, wind, impacts, horn and music that builds with speed |
-| `js/input.js` | Keyboard and gamepad |
+| `js/input.js` | Keyboard (with rebinding saved to localStorage) and gamepad |
 | `js/rng.js` | Seeded random numbers |
 
 To add a road, add an entry to `BASE_TRACKS` in `js/track.js`: lane counts and speeds, gaps, curve and hill amounts, top speed, and a theme from `THEMES` in `js/world.js`.

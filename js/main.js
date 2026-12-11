@@ -1,9 +1,10 @@
 /* Gapline · js/main.js
    Menus, the game loop, solo time trials (with a ghost of your best run) and online races. */
 import { World, THEMES } from './world.js';
-import { trackList, trackById, buildTrack } from './track.js';
+import { trackList, trackById, buildTrack, MODES, DENSITY } from './track.js';
+import { Knocks } from './knocks.js';
 import { newPlayer, stepPlayer, MAX_HP } from './player.js';
-import { readInput, wasPressed, endFrame } from './input.js';
+import { readInput, wasPressed, endFrame, ACTIONS, keyFor, keyName, setKey, resetKeys, captureKey, actionPressed } from './input.js';
 import * as audio from './audio.js';
 import { Net, describeError } from './net.js';
 
@@ -13,14 +14,15 @@ const store = {
   set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (_) { /* storage full or blocked */ } },
 };
 const COLORS = ['#ff4f6d', '#ffcf5a', '#4fd1ff', '#7dff8a', '#c07dff', '#ff8a3d', '#ffffff', '#ff7de0', '#3dffd8', '#9aa5ff', '#e8ff5a', '#2d6bff'];
-const settings = Object.assign({ steerSpeed: 1, pedals: 'triggers', fov: 75, sfx: 0.8, music: 0.6, ghost: true, name: '', color: COLORS[Math.floor(Math.random() * COLORS.length)] },
+const settings = Object.assign({ steerSpeed: 1, pedals: 'triggers', mode: 'damage', density: 'normal', fov: 75, sfx: 0.8, music: 0.6, ghost: true, name: '', color: COLORS[Math.floor(Math.random() * COLORS.length)] },
   store.get('gapline-settings', {}));
 const saveSettings = () => store.set('gapline-settings', settings);
 const applyVolumes = () => audio.setVolumes(settings.sfx, settings.music);
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const fmt = t => { t = Math.max(0, t); const m = Math.floor(t / 60), s = t - m * 60; return `${m}:${s < 10 ? '0' : ''}${s.toFixed(2)}`; };
 const km = s => (Math.max(0, s) / 1000).toFixed(2) + ' km';
-const bestKey = def => 'gapline-best-' + def.seed;
+const bestKey = def => `gapline-best-${def.seed}-${def.mode || 'damage'}-${def.density || 'normal'}`;
+const knocks = new Knocks();
 
 const world = new World($('view'));
 world.baseFov = settings.fov;
@@ -61,7 +63,7 @@ function show(id) {
 document.querySelectorAll('[data-go]').forEach(b => b.addEventListener('click', () => { audio.initAudio(); applyVolumes(); show(b.dataset.go); }));
 
 function loadTrack(def) {
-  if (G.def && G.def.seed === def.seed && G.def.length === def.length && G.trk) return;
+  if (G.def && G.def.seed === def.seed && G.def.length === def.length && G.def.density === def.density && G.trk) { G.def = def; return; }
   G.def = def; G.trk = buildTrack(def); world.load(G.trk);
 }
 
@@ -89,7 +91,10 @@ function leaveRaceUi() {
 /* ---------------- solo ---------------- */
 function renderSoloTracks() {
   const box = $('solo-tracks'); box.innerHTML = '';
-  for (const def of trackList()) {
+  $('solo-mode').value = settings.mode; $('solo-density').value = settings.density;
+  $('solo-mode-blurb').textContent = MODES[settings.mode].blurb;
+  for (const base of trackList()) {
+    const def = { ...base, mode: settings.mode, density: settings.density };
     const best = store.get(bestKey(def), null), th = THEMES[def.theme];
     const el = document.createElement('div'); el.className = 'card';
     const lanes = def.onc ? `${def.same} + ${def.onc} oncoming` : `${def.same} lanes`;
@@ -101,7 +106,8 @@ function renderSoloTracks() {
 }
 function startSolo(def, countdown) {
   loadTrack(def);
-  G.mode = 'solo'; G.p = newPlayer(G.trk); G.paused = false; G.lastCount = 99; G.goShown = false;
+  const front = G.trk.gridSlots(1).filter(q => q.s === 0);
+  G.mode = 'solo'; G.p = newPlayer(G.trk, front[Math.floor(Math.random() * front.length)]); knocks.clear(); G.paused = false; G.lastCount = 99; G.goShown = false;
   G.startAt = performance.now() + (countdown ? 3000 : 500);
   G.rec = []; G.recNext = 0; G.saved = false; G.best = store.get(bestKey(def), null); resetFx();
   enterRaceUi();
@@ -153,10 +159,10 @@ const onStatus = t => { $('on-status').textContent = t || ''; };
 
 const handlers = {
   onLobby() { if (!$('s-lobby').hidden) renderLobby(); },
-  onStart({ r, def, startAt, racing }) {
+  onStart({ r, def, startAt, racing, spawn }) {
     loadTrack(def);
     G.mode = 'online'; G.r = r; G.startAt = startAt; G.racingSelf = racing; G.raceOver = false;
-    G.p = newPlayer(G.trk); G.disp.clear(); G.riding = null; G.lastCount = 99; G.goShown = false; resetFx();
+    G.p = newPlayer(G.trk, spawn); knocks.clear(); G.disp.clear(); G.riding = null; G.lastCount = 99; G.goShown = false; resetFx();
     if (!racing) { G.p.alive = false; G.p.crashT = -99; }
     enterRaceUi();
     if (!racing) center('', G.net.passenger ? 'You are riding as a passenger. <b>H</b> horn · <b>F</b> flash lights · <b>G</b> washer spray' : 'Race in progress. You are riding along until the next one.');
@@ -170,6 +176,7 @@ const handlers = {
     setTimeout(() => { if (G.raceOver && G.mode === 'online') { leaveRaceUi(); G.mode = 'menu'; show('s-results'); } }, 2200);
   },
   onAct(from, kind, car) { onAct(from, kind, car); },
+  onKnock(k) { if (G.mode === 'online') knocks.add(k); },
   onClosed(reason) {
     if (G.net) G.net.leave();
     G.net = null; leaveRaceUi(); G.mode = 'menu'; show('s-online'); onStatus(reason);
@@ -206,9 +213,9 @@ $('lb-copy').onclick = async () => {
 $('lb-track').onchange = () => { if (G.net && G.net.isHost) G.net.setTrack($('lb-track').value); renderLobby(); };
 function hostStart() {
   if (!G.net || !G.net.isHost) return;
-  const def = trackById(G.net.trackId);
+  const def = { ...trackById(G.net.trackId), mode: G.net.opts.mode, density: G.net.opts.density, pvp: G.net.opts.pvp };
   loadTrack(def);
-  if (!G.net.startRace(def, G.trk.startX)) { show('s-lobby'); $('lb-status').textContent = 'Everyone is a passenger. At least one player has to drive.'; }
+  if (!G.net.startRace(def, G.trk.gridSlots(G.net.players.size))) { show('s-lobby'); $('lb-status').textContent = 'Everyone is a passenger. At least one player has to drive.'; }
 }
 $('lb-passenger').onchange = () => { if (G.net) G.net.setPassenger($('lb-passenger').checked); };
 $('lb-start').onclick = hostStart;
@@ -229,6 +236,9 @@ function renderLobby() {
   if (!sel.options.length) for (const d of trackList()) sel.add(new Option(d.name, d.id));
   sel.value = net.trackId; sel.disabled = !net.isHost;
   $('lb-blurb').textContent = trackById(net.trackId).blurb;
+  for (const [id, key] of [['lb-mode', 'mode'], ['lb-density', 'density']]) { $(id).value = net.opts[key]; $(id).disabled = !net.isHost; }
+  $('lb-pvp').checked = !!net.opts.pvp; $('lb-pvp').disabled = !net.isHost;
+  $('lb-mode-blurb').textContent = MODES[net.opts.mode].blurb;
   $('lb-start').hidden = !net.isHost; $('lb-wait').hidden = net.isHost;
   $('lb-passenger').checked = !!net.passenger;
   $('lb-status').textContent = net.status === 'race' ? 'A race is running. You will join it as a passenger.' : `${net.players.size} of 12 players`;
@@ -260,10 +270,10 @@ function smoothed(p, now, dt) {
   const st = p.st;
   let d = G.disp.get(p.id);
   const age = Math.min(0.3, (now - (st.at || now)) / 1000);
-  const ts = st.ph === 0 ? st.s + st.v * age : st.s;
+  const ts = st.ph === 0 ? st.s + (st.vs ?? st.v) * age : st.s, tx = st.ph === 0 ? st.x + (st.vx || 0) * age : st.x;
   if (!d) { d = { s: ts, x: st.x }; G.disp.set(p.id, d); }
   if (Math.abs(ts - d.s) > 40) d.s = ts; else d.s += (ts - d.s) * Math.min(1, dt * 12);
-  d.x += (st.x - d.x) * Math.min(1, dt * 12);
+  d.x += (tx - d.x) * Math.min(1, dt * 12); d.vs = st.vs ?? st.v; d.vx = st.vx || 0;
   d.v = st.v; d.steer = st.steer;
   d.yaw = st.h || 0;
   return d;
@@ -317,16 +327,16 @@ function race(now, dt) {
     else if (!menuOpen) { show('s-netpause'); document.body.classList.remove('racing'); }
     else { show(null); document.body.classList.add('racing'); }
   }
-  if (G.mode === 'solo' && (wasPressed('KeyR') || (wasPressed('Enter') && (p.finished || !p.alive)))) { startSolo(G.def, false); return; }
+  if (G.mode === 'solo' && (actionPressed('retry') || (wasPressed('Enter') && (p.finished || !p.alive)))) { startSolo(G.def, false); return; }
   const riding = G.mode === 'online' && (!G.racingSelf || (!p.alive && t - p.crashT > 1.8));
   // Horn and headlights work for drivers and passengers; the washer spray needs a passenger's arm out of the window.
   const cool = (k, s) => { const n = nowS(); if ((G.fx.cool[k] || 0) > n) return false; G.fx.cool[k] = n + s; return true; };
   const canAct = !menuOpen && (riding ? !!G.riding : p.alive);
-  if (canAct && wasPressed('KeyH') && cool('honk', 0.35)) { audio.horn(0.8); if (G.net) G.net.act('honk', myCar()); }
-  if (canAct && wasPressed('KeyF') && cool('flash', 0.8)) { G.fx.flashes.set(myCar(), nowS() + 0.45); if (G.net) G.net.act('flash', myCar()); }
-  if (canAct && riding && wasPressed('KeyG') && cool('spray', 3)) { G.fx.armUntil = nowS() + 1.4; G.fx.sprays.set(G.riding, nowS() + 1.2); G.net.act('spray', G.riding); }
-  if (riding && (wasPressed('Tab') || wasPressed('ArrowRight') || wasPressed('KeyD'))) chooseRide(1);
-  if (riding && (wasPressed('ArrowLeft') || wasPressed('KeyA'))) chooseRide(-1);
+  if (canAct && actionPressed('honk') && cool('honk', 0.35)) { audio.horn(0.8); if (G.net) G.net.act('honk', myCar()); }
+  if (canAct && actionPressed('flash') && cool('flash', 0.8)) { G.fx.flashes.set(myCar(), nowS() + 0.45); if (G.net) G.net.act('flash', myCar()); }
+  if (canAct && riding && actionPressed('spray') && cool('spray', 3)) { G.fx.armUntil = nowS() + 1.4; G.fx.sprays.set(G.riding, nowS() + 1.2); G.net.act('spray', G.riding); }
+  if (riding && (wasPressed('Tab') || actionPressed('right'))) chooseRide(1);
+  if (riding && actionPressed('left')) chooseRide(-1);
 
   // Countdown
   if (t < 0) {
@@ -341,7 +351,10 @@ function race(now, dt) {
   const ev = [];
   if (t >= 0 && p.alive && (G.mode === 'solo' || G.racingSelf) && !G.raceOver) {
     const sub = Math.max(1, Math.ceil(dt * 120)), h = dt / sub;
-    for (let i = 1; i <= sub && p.alive; i++) stepPlayer(p, inp, trk, Math.max(0, t - dt + h * i), h, ev);
+    const ctx = { mode: G.def.mode || 'damage', knocks, others: G.mode === 'online' && G.def.pvp !== false ? pvpBodies(now) : [] };
+    for (let i = 1; i <= sub && p.alive; i++) stepPlayer(p, inp, trk, Math.max(0, t - dt + h * i), h, ev, ctx);
+  } else if (t >= 0 && !p.alive && (G.mode === 'solo' || G.racingSelf)) {
+    stepPlayer(p, inp, trk, t, dt, ev, {});   // a wreck slides to a stop
   }
   for (const e of ev) onEvent(e, t);
 
@@ -351,22 +364,28 @@ function race(now, dt) {
   }
 
   drawRace(now, dt, t, inp);
-  if (G.net) G.net.tick(G.racingSelf ? { s: p.s, x: p.x, v: p.v, steer: p.steer, h: p.psi, hp: p.hp, ph: p.finished ? 2 : p.alive ? 0 : 1, ft: p.ft } : null);
+  if (G.net) G.net.tick(G.racingSelf ? { s: p.s, x: p.x, v: p.v, steer: p.steer, h: p.psi, hp: p.hp, ph: p.finished ? 2 : p.alive ? 0 : 1, ft: p.ft, vs: p.vs, vx: p.vx } : null);
 }
 
-const WHAT = { side: 'SIDESWIPE', rail: 'RAIL', 'rear-end': 'REAR-END', rear: 'HIT FROM BEHIND', 'head-on': 'HEAD-ON', oncoming: 'ONCOMING SWIPE' };
+const WHAT = { player: 'PLAYER CONTACT', side: 'SIDESWIPE', rail: 'RAIL', 'rear-end': 'REAR-END', rear: 'HIT FROM BEHIND', 'head-on': 'HEAD-ON', oncoming: 'ONCOMING SWIPE' };
 function onEvent(e, t) {
   const p = G.p;
+  if (e.type === 'knock') {
+    if (knocks.add(e.knock) && G.net) G.net.knock(e.knock);
+    return;
+  }
+  if (e.type === 'pass') { audio.passBy(e.gap, e.side, e.rel); return; }
   if (e.type === 'near') {
     audio.whoosh(e.gap < 0.3 ? 1 : 0.6);
+    if (e.gap < 0.35 && Math.random() < 0.45) audio.trafficHorn((Math.random() - 0.5) * 2);
     feed(e.gap < 0.3 ? `RAZOR · ${e.gap.toFixed(2)} m` : `CLOSE · ${e.gap.toFixed(2)} m`);
   } else if (e.type === 'hit') {
     if (e.dmg >= 6) world.rig.addCrack(Math.min(1, e.dmg / 40));
-    audio.bump(Math.min(1, e.impact / 12)); flash(Math.min(0.4, 0.08 + e.dmg / 60));
-    feed(`${WHAT[e.what] || 'HIT'} · −${Math.round(e.dmg)} HP`, 'hit');
+    audio.impact(Math.min(1, e.impact / 14), e.side || 0); flash(Math.min(0.4, 0.06 + e.impact / 50));
+    feed(e.mode === 'damage' && e.dmg >= 1 ? `${WHAT[e.what] || 'HIT'} · −${Math.round(e.dmg)} HP` : `${WHAT[e.what] || 'HIT'} · ${Math.round(e.impact * 3.6)} km/h`, 'hit');
   } else if (e.type === 'wreck') {
     world.rig.addCrack(1); world.rig.addCrack(0.8);
-    audio.crash(); flash(0.5);
+    audio.impact(1, e.side || 0); flash(0.5);
     const why = e.what === 'damage' ? 'Too much damage.' : `${WHAT[e.what] || 'Impact'} at ${Math.round(e.impact * 3.6)} km/h.`;
     if (G.mode === 'solo') center('WRECKED', `${why} ${km(p.s)} of ${km(G.trk.L)} (${Math.round(p.s / G.trk.L * 100)}%)<br><b>R</b> to retry · <b>Esc</b> for the menu`);
     else center('WRECKED', `${why} You are out of this race. Riding along with another driver in a moment…`);
@@ -429,7 +448,7 @@ function drawRace(now, dt, t, inp) {
   const info = { kmh: cam.v * 3.6, rpm: cam.v < 0.5 ? 0.12 : 0.25 + (gearF % 1) * 0.7, gear: cam.v < 0.5 ? 'N' : 'G' + (Math.floor(gearF) + 1),
     hp: cam.hp ?? 1, track: G.def.name, pos: $('hud-pos').textContent || (G.mode === 'solo' ? 'SOLO' : ''), time: $('hud-time').textContent,
     progress: cam.s / L, music: G.musicI || 0, accent: cam.color };
-  world.render({ t: Math.max(t, 0), cam, others, vmax: trk.def.vmax, info }, dt);
+  world.render({ t: Math.max(t, 0), cam, others, vmax: trk.def.vmax, info, knocks }, dt);
   // Wind at the screen edges.
   const windEl = $('wind'), wv = Math.max(0, (v01i - 0.45) * 1.6);
   windEl.style.opacity = Math.min(0.9, wv);
@@ -446,6 +465,7 @@ function drawRace(now, dt, t, inp) {
   $('hud-steer').querySelector('i').style.left = `calc(${50 + G.steerShown * 50}%)`;
   $('hud-near').textContent = p.nearMisses ? `${p.nearMisses} near misses` : '';
   const hpShown = cam.seat === 'passenger' ? (others.find(o => o.key === G.riding)?.ref.st.hp ?? MAX_HP) / MAX_HP : p.hp / MAX_HP;
+  $('hud-hp').style.visibility = (G.def.mode || 'damage') === 'damage' ? 'visible' : 'hidden';
   $('hud-hp-fill').style.width = Math.max(0, hpShown * 100) + '%';
   $('hud-hp-fill').style.background = hpShown > 0.6 ? '#6ff2a0' : hpShown > 0.3 ? '#ffcf5a' : '#ff4f6d';
   $('hud-hp-num').textContent = Math.max(0, Math.round(hpShown * MAX_HP));
@@ -459,11 +479,46 @@ function drawRace(now, dt, t, inp) {
   // Sound
   const drivingSelf = p.alive && (G.mode === 'solo' || G.racingSelf);
   const v01 = Math.min(1, cam.v / trk.def.vmax);
-  audio.updateEngine(v01, drivingSelf ? inp.gas : 0.3, drivingSelf ? p.scrape : 0);
+  audio.updateEngine(v01, drivingSelf ? inp.gas : 0.3, drivingSelf ? p.scrape : 0, drivingSelf ? p.slip : 0);
   // The music builds over the run: progress unlocks layers, and speed pushes them further.
   G.musicI = t < 0 ? 0.1 : Math.min(1, 0.12 + (cam.s / L) * 0.6 + v01 * 0.38);
   audio.setIntensity(G.musicI);
 }
+
+/* Other players' cars as bodies you can hit (player collisions on). Each player only moves their own car. */
+function pvpBodies(now) {
+  const out = [];
+  for (const o of racers()) {
+    if (o.st.ph !== 0) continue;
+    const d = G.disp.get(o.id); if (!d) continue;
+    out.push({ key: o.id, s: d.s, x: d.x, psi: o.st.h || 0, vs: d.vs || 0, vx: d.vx || 0 });
+  }
+  return out;
+}
+/* Controls screen: click an action, then press the key for it. Stored in localStorage. */
+function renderKeys() {
+  const box = $('set-keys'); box.innerHTML = '';
+  for (const a in ACTIONS) {
+    const row = document.createElement('label'); row.className = 'field';
+    row.textContent = ACTIONS[a].label + ' ';
+    const b = document.createElement('button'); b.className = 'keybtn';
+    const extra = ACTIONS[a].extra.map(keyName).join(' ');
+    b.textContent = keyName(keyFor(a)) + (extra ? '  ·  ' + extra : '');
+    b.onclick = ev => {
+      ev.preventDefault(); b.textContent = 'Press a key… (Esc cancels)';
+      captureKey(code => { if (code) setKey(a, code); renderKeys(); });
+    };
+    row.appendChild(b); box.appendChild(row);
+  }
+}
+$('set-keys-reset').onclick = () => { resetKeys(); renderKeys(); };
+renderKeys();
+/* Mode and traffic pickers. */
+$('solo-mode').onchange = () => { settings.mode = $('solo-mode').value; saveSettings(); renderSoloTracks(); };
+$('solo-density').onchange = () => { settings.density = $('solo-density').value; saveSettings(); renderSoloTracks(); };
+$('lb-mode').onchange = () => { if (G.net && G.net.isHost) G.net.setOpts({ mode: $('lb-mode').value }); };
+$('lb-density').onchange = () => { if (G.net && G.net.isHost) G.net.setOpts({ density: $('lb-density').value }); };
+$('lb-pvp').onchange = () => { if (G.net && G.net.isHost) G.net.setOpts({ pvp: $('lb-pvp').checked }); };
 
 /* ---------------- passenger actions and glass effects ---------------- */
 const flashAmount = id => Math.max(0, ((G.fx.flashes.get(id) || 0) - nowS()) / 0.45);
@@ -530,6 +585,6 @@ addEventListener('pointerdown', () => { audio.initAudio(); applyVolumes(); }, { 
 setInterval(() => {
   if (!document.hidden || !G.net) return;
   const p = G.p;
-  G.net.tick(G.mode === 'online' && G.racingSelf && p ? { s: p.s, x: p.x, v: p.v, steer: p.steer, h: p.psi, hp: p.hp, ph: p.finished ? 2 : p.alive ? 0 : 1, ft: p.ft } : null);
+  G.net.tick(G.mode === 'online' && G.racingSelf && p ? { s: p.s, x: p.x, v: p.v, steer: p.steer, h: p.psi, hp: p.hp, ph: p.finished ? 2 : p.alive ? 0 : 1, ft: p.ft, vs: p.vs, vx: p.vx } : null);
 }, 100);
-window.__gapline = { G, world };   // for debugging from the browser console
+window.__gapline = { G, world, knocks };   // for debugging from the browser console

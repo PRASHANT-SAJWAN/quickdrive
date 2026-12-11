@@ -1,136 +1,208 @@
 /* Gapline · js/player.js
-   Your car, in track space: s (metres along the road), x (metres right of centre), psi (heading relative to the road).
-   Free steering: you turn the wheel, the car turns at a rate limited by grip, and nothing pulls you back to a lane.
-   The road bending under you is part of it: hold the wheel straight in a curve and you drift toward the outside.
+   Your car, in track space: s (metres along the road), x (metres right of centre).
+   The car has a heading (psi, relative to the road), a yaw rate (r) and a velocity (vs, vx) that need not point
+   where the car is facing. Tyres pull the velocity toward the heading up to a grip limit, so hard steering,
+   impacts and PIT hits make the car slide and spin. Nothing lines you up with a lane.
 
-   Contact with traffic does not end the run by itself:
-   - side swipes and light bumps push you apart and cost health,
-   - a hard impact (rear-ending at a big speed difference, a head-on) wrecks the car outright,
-   - at 0 health the car is wrecked. A wrecked car ends your run.
-   Traffic is never pushed: it stays on its fixed path so every player sees the same road. */
+   Collisions are impulses between bodies with mass: rail traffic, knocked traffic and other players.
+   - Rail traffic you hit is knocked off its lane (an event the caller shares with everyone, see knocks.js).
+   - Other players are resolved on each player's own machine: you only change your own car.
+   Modes: 'classic' (touching traffic ends the run), 'damage' (health), 'bumper' (never ends). */
 import { VEHICLES, PLAYER_BOX } from './track.js';
 
 export const MAX_HP = 100;
-export const MAJOR_IMPACT = 17;   // closing speed (m/s) that wrecks the car in one hit (about 60 km/h)
+export const MAJOR_IMPACT = 17;   // closing speed (m/s) that wrecks the car in one hit in Damage mode (about 60 km/h)
 const WHEELBASE = 2.6;
-const GRIP = 17;                  // maximum cornering acceleration (m/s²)
+const GRIP = 22;                  // tyre grip: maximum sideways acceleration (m/s²)
+const ACCEL = 18;
+const RESTITUTION = 0.3;
+const MASS = { player: 1.4, 0: 1.3, 1: 2.0, 2: 8.0 };   // tonnes: player, car, van, truck
 const HL = PLAYER_BOX.len / 2, HW = PLAYER_BOX.wid / 2;
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
+const wrap = a => Math.atan2(Math.sin(a), Math.cos(a));
 
-export function newPlayer(trk) {
-  return { s: 0, x: trk.startX, v: 0, psi: 0, yaw: 0, steer: 0, alive: true, finished: false, ft: 0,
-    crashT: 0, scrape: 0, nearMisses: 0, close: new Map(), topSpeed: 0,
-    hp: MAX_HP, lastHit: -9, hitPower: 0, contacts: new Map(), hits: 0, wreck: '' };
+export function newPlayer(trk, spawn) {
+  return { s: spawn ? spawn.s : 0, x: spawn ? spawn.x : trk.startX, vs: 0, vx: 0, vf: 0, v: 0, psi: 0, r: 0, yaw: 0, steer: 0, slip: 0,
+    alive: true, finished: false, ft: 0, crashT: 0, scrape: 0, nearMisses: 0, close: new Map(), passing: new Map(), topSpeed: 0,
+    hp: MAX_HP, lastHit: -9, hitPower: 0, contacts: new Map(), hits: 0, wreck: '', stun: 0 };
 }
 
-/* Light contacts cost a little; damage rises with the square of the impact speed. */
 function damageFor(impact, repeat) {
   if (impact < 0.8) return repeat ? 0 : 0.5;
   return (repeat ? 0 : 1.5) + impact * impact * 0.28;
 }
-function hurt(p, dmg, impact, what, t, ev) {
-  if (dmg <= 0) return;
-  p.hp -= dmg; p.lastHit = t; p.hitPower = Math.min(1, 0.25 + impact / 14); p.hits++;
-  if (p.hp <= 0 || impact >= MAJOR_IMPACT) {
-    p.hp = Math.max(0, p.hp); p.alive = false; p.crashT = t; p.crashV = p.v; p.v = 0;
-    p.wreck = impact >= MAJOR_IMPACT ? what : 'damage';
-    ev.push({ type: 'wreck', impact, what: p.wreck, t });
-  } else ev.push({ type: 'hit', dmg, impact, what });
+/* Apply the result of an impact according to the mode. kind: 'traffic' | 'player' | 'rail'. */
+function impactResult(p, mode, kind, impact, what, t, ev, repeat, side) {
+  p.lastHit = t; p.hitPower = Math.min(1, 0.25 + impact / 14);
+  if (!repeat) p.hits++;
+  let dmg = 0, wreck = false;
+  if (mode === 'classic') wreck = kind === 'traffic' && impact > 0.6;
+  else if (mode === 'damage') {
+    dmg = kind === 'player' ? damageFor(impact, repeat) * 0.5 : kind === 'rail' ? (impact > 3 ? Math.min(35, (impact - 3) ** 2 * 0.25) : 0) : damageFor(impact, repeat);
+    if (what === 'rear') dmg *= 0.5;   // traffic running into you: it is not your fault, so it costs less and never wrecks outright
+    p.hp -= dmg;
+    wreck = p.hp <= 0 || (kind === 'traffic' && what !== 'rear' && impact >= MAJOR_IMPACT);
+  }
+  if (wreck) {
+    p.hp = Math.max(0, p.hp); p.alive = false; p.crashT = t; p.crashV = p.v; p.r += (side || (Math.random() - 0.5)) * 1.5;
+    p.wreck = mode === 'damage' && p.hp <= 0 && impact < MAJOR_IMPACT ? 'damage' : what;
+    ev.push({ type: 'wreck', impact, what: p.wreck, t, side });
+  } else if (!repeat || impact > 2) ev.push({ type: 'hit', dmg, impact, what, side, mode });
 }
 
-/* Advance the player by dt seconds; t is race time after the step. Pushes events into `ev`. */
-export function stepPlayer(p, inp, trk, t, dt, ev) {
-  if (!p.alive) return;
-  const vmax = trk.def.vmax;
-  let gas = inp.gas, brake = inp.brake, steer = inp.steer;
-  if (p.finished) { gas = 0; brake = 0; steer = clamp(-p.x * 0.08 - p.psi * 4, -1, 1); }   // past the line: coast to the middle
+/* A wrecked car slides and spins to a stop. */
+function coastWreck(p, trk, dt) {
+  const sp = Math.hypot(p.vs, p.vx);
+  if (sp > 0.01) { const k = Math.max(0, sp - 9 * dt) / sp; p.vs *= k; p.vx *= k; }
+  p.r *= Math.exp(-dt * 1.5);
+  p.psi = wrap(p.psi + p.r * dt);
+  p.s += p.vs * dt; p.x += p.vx * dt;
+  const edge = trk.halfRoad - 1;
+  if (Math.abs(p.x) > edge) { p.x = Math.sign(p.x) * edge; p.vx = 0; }
+  p.v = Math.hypot(p.vs, p.vx); p.vf = p.v; p.yaw = p.psi; p.scrape = 0;
+}
 
-  // Engine and brakes.
-  if (gas > 0) p.v += gas * 17 * (1 - (p.v / vmax) ** 2) * dt;
-  else p.v -= (1.5 + p.v * 0.02) * dt;
-  if (brake > 0) p.v -= brake * 26 * dt;
-  if (p.finished) p.v = Math.max(p.v, 18);
-  p.v = clamp(p.v, 0, vmax);
+/* Footprint half-extents in track space for a box of half-length hl and half-width hw at heading psi. */
+function extents(hl, hw, psi) {
+  const c = Math.abs(Math.cos(psi)), s = Math.abs(Math.sin(psi));
+  return [hl * c + hw * s, hl * s + hw * c];
+}
+
+/* Advance the player by dt seconds; t is race time after the step.
+   ctx: { mode, knocks, others: [{ key, s, x, psi, vs, vx }] }. Pushes events into `ev`. */
+export function stepPlayer(p, inp, trk, t, dt, ev, ctx = {}) {
+  if (!p.alive) { coastWreck(p, trk, dt); return; }
+  const mode = ctx.mode || 'damage', vmax = trk.def.vmax;
+  let gas = inp.gas, brake = inp.brake, steer = inp.steer;
+  if (p.finished) { gas = 0; brake = 0; steer = clamp(-p.x * 0.08 - p.psi * 4, -1, 1); }
+
+  // Split velocity into forward and sideways parts relative to the car.
+  const c = Math.cos(p.psi), sn = Math.sin(p.psi);
+  let vf = p.vs * c + p.vx * sn, vl = -p.vs * sn + p.vx * c;
+
+  // Engine and brakes act along the car.
+  if (gas > 0 && vf < vmax) vf += gas * ACCEL * (1 - Math.max(0, vf / vmax) ** 2) * dt;
+  else vf -= Math.sign(vf) * Math.min(Math.abs(vf), (1.5 + Math.abs(vf) * 0.02) * dt);
+  if (brake > 0) vf -= Math.sign(vf) * Math.min(Math.abs(vf), brake * 26 * dt);
+  if (p.finished) vf = Math.max(vf, 18);
+  vf = Math.max(-5, vf);
+
+  // Steering: the wheel angle shrinks with speed; grip caps the turn rate. Yaw follows quickly unless sliding.
+  p.steer = steer;
+  const delta = steer * 0.62 / (1 + Math.abs(vf) / 20);
+  const cap = GRIP / Math.max(Math.abs(vf), 1);
+  const rDes = clamp(vf * Math.tan(delta) / WHEELBASE, -cap, cap);
+  // After an impact the tyres lose grip for a moment ("stun"), so hits turn into slides and spins.
+  p.stun = Math.max(0, p.stun - dt * 1.4);
+  const sliding = Math.abs(vl) > 3;
+  const follow = sliding ? 2.5 : 10 * (1 - p.stun) + 1.2 * p.stun;
+  p.r += (rDes - p.r) * Math.min(1, dt * follow);
+
+  // Tyres: kill sideways speed up to the grip limit. What is left is a slide.
+  const g = GRIP * (1 - 0.75 * p.stun) * dt;
+  vl = Math.abs(vl) <= g ? 0 : vl - Math.sign(vl) * g;
+  vf -= Math.abs(vl) * 0.12 * dt * Math.sign(vf);
+  p.slip = Math.min(1, Math.abs(vl) / 8);
+
+  p.vs = vf * c - vl * sn; p.vx = vf * sn + vl * c;
+  // The road bends under the car: rotate velocity and heading into the new road direction.
+  const k = trk.sample(p.s).k, ang = k * p.vs * dt;
+  const ca = Math.cos(ang), sa = Math.sin(ang), vs0 = p.vs;
+  p.vs = vs0 * ca + p.vx * sa; p.vx = -vs0 * sa + p.vx * ca;
+  p.psi = wrap(p.psi + p.r * dt - ang);
+  p.s += p.vs * dt; p.x += p.vx * dt;
+  p.vf = vf; p.v = Math.hypot(p.vs, p.vx); p.yaw = p.psi;
   p.topSpeed = Math.max(p.topSpeed, p.v);
 
-  // Steering: the wheel angle shrinks with speed, and grip caps how fast the car can turn.
-  p.steer = steer;
-  const delta = steer * 0.55 / (1 + p.v / 14);
-  const cap = GRIP / Math.max(p.v, 1);
-  const yawRate = clamp(p.v * Math.tan(delta) / WHEELBASE, -cap, cap);
-  const k = trk.sample(p.s).k;
-  p.psi = clamp(p.psi + (yawRate - k * p.v * Math.cos(p.psi)) * dt, -1.2, 1.2);
-  p.v -= Math.abs(Math.sin(p.psi)) * p.v * 0.35 * dt;            // tyres scrub speed when you are sideways
-  p.s += p.v * Math.cos(p.psi) * dt;
-  p.x += p.v * Math.sin(p.psi) * dt;
-  p.yaw = p.psi;
-
-  // The car's footprint in track space, widened when it is at an angle.
-  const c = Math.cos(p.psi), sn = Math.abs(Math.sin(p.psi));
-  const hl = HL * c + HW * sn, hw = HW * c + HL * sn;
-
-  // Guard rails: bounce off; a hard hit does damage.
-  const edge = trk.halfRoad - hw - 0.15;
+  // Guard rails: bounce off.
+  const [hlS, hwX] = extents(HL, HW, p.psi);
+  const edge = trk.halfRoad - hwX - 0.15;
   p.scrape = 0;
   if (Math.abs(p.x) > edge) {
-    const side = Math.sign(p.x), into = p.v * Math.sin(p.psi) * side;
+    const side = Math.sign(p.x), into = p.vx * side;
     p.x = side * edge;
     if (into > 0) {
-      p.psi = -p.psi * 0.3;
-      p.v *= 1 - Math.min(0.5, into * 0.03);
-      if (into > 3) hurt(p, (into - 3) ** 2 * 0.25, into * 0.6, 'rail', t, ev);
+      p.vx = -p.vx * 0.3;
+      p.r += -side * Math.sign(p.vs) * Math.min(1.2, into * 0.06);
+      p.vs *= 1 - Math.min(0.3, into * 0.02);
+      if (into > 2) impactResult(p, mode, 'rail', into, 'rail', t, ev, false, side);
     }
     p.scrape = Math.min(1, p.v / 40);
-    p.v *= 1 - 0.6 * dt;
+    p.vs *= 1 - 0.5 * dt;
     if (!p.alive) return;
   }
 
   if (!p.finished && p.s >= trk.L) { p.finished = true; p.ft = t; ev.push({ type: 'finish', t }); }
   if (p.finished) return;
 
-  // Traffic.
-  const seen = new Set();
-  trk.forEachNear(t, p.s - 20, p.s + 20, (lane, idx, cs) => {
-    if (!p.alive) return;
-    const veh = VEHICLES[lane.type[idx]];
-    const ds = cs - p.s, dx = lane.x - p.x;
-    const penS = hl + veh.len / 2 * 0.97 - Math.abs(ds), penX = hw + veh.wid / 2 * 0.95 - Math.abs(dx);
+  // Every body that could touch us this step.
+  const bodies = [];
+  trk.forEachNear(t, p.s - 25, p.s + 25, (lane, idx, cs) => {
     const key = lane.i * 100000 + idx;
-    if (penS <= 0) return;
-    if (penX <= 0) {                                     // alongside, not touching: near-miss tracking
+    if (ctx.knocks && ctx.knocks.has(key)) return;
+    const ty = lane.type[idx], veh = VEHICLES[ty];
+    bodies.push({ kind: 'traffic', key, lane, idx, type: ty, col: lane.col[idx], s: cs, x: lane.x, psi: lane.dir > 0 ? 0 : Math.PI,
+      vs: lane.dir * lane.v, vx: 0, r: 0, hl: veh.len / 2 * 0.97, hw: veh.wid / 2 * 0.95, m: MASS[ty], dir: lane.dir });
+  });
+  if (ctx.knocks) ctx.knocks.forEachNear(t, p.s - 25, p.s + 25, trk, (e, q) => {
+    const veh = VEHICLES[e.type];
+    bodies.push({ kind: 'knocked', key: e.key, type: e.type, col: e.col, s: q.s, x: q.x, psi: q.psi, vs: q.vs, vx: q.vx, r: q.r,
+      hl: veh.len / 2 * 0.97, hw: veh.wid / 2 * 0.95, m: MASS[e.type], dir: e.dir });
+  });
+  for (const o of ctx.others || []) {
+    if (Math.abs(o.s - p.s) > 25) continue;
+    bodies.push({ kind: 'player', key: 'p:' + o.key, s: o.s, x: o.x, psi: o.psi || 0, vs: o.vs || 0, vx: o.vx || 0, r: 0, hl: HL, hw: HW, m: MASS.player });
+  }
+
+  const seen = new Set();
+  for (const b of bodies) {
+    if (!p.alive) break;
+    const [bS, bX] = extents(b.hl, b.hw, b.psi);
+    const ds = b.s - p.s, dx = b.x - p.x;
+    const penS = hlS + bS - Math.abs(ds), penX = hwX + bX - Math.abs(dx);
+    if (penS <= 0) continue;
+    if (penX <= 0) {
+      // Alongside without touching: near misses and pass-by sounds (rail traffic only).
+      if (b.kind !== 'traffic') continue;
       const gap = -penX;
-      if (gap < 0.75) { seen.add(key); const prev = p.close.get(key); p.close.set(key, prev === undefined ? gap : Math.min(prev, gap)); }
-      return;
+      if (gap < 0.75) { seen.add(b.key); const prev = p.close.get(b.key); p.close.set(b.key, prev === undefined ? gap : Math.min(prev, gap)); }
+      else if (gap < 3.5) { seen.add(b.key); p.passing.set(b.key, { gap, side: Math.sign(dx), rel: Math.abs(p.vs - b.vs) }); }
+      continue;
     }
-    const u = lane.dir * lane.v, vs = p.v * Math.cos(p.psi);
-    const repeat = t - (p.contacts.get(key) || -9) < 0.4;
-    p.contacts.set(key, t);
-    p.close.delete(key);
-    if (penX < penS) {
-      // Side contact: push apart, glance off, lose some speed to friction.
-      const side = Math.sign(dx) || 1;
-      const lateral = Math.max(0, p.v * Math.sin(p.psi) * side);
-      const along = vs - u;                              // speed difference along the road (huge against oncoming cars)
-      p.x -= side * (penX + 0.02);
-      p.psi = -p.psi * 0.3 - side * 0.015;
-      p.v = Math.max(0, p.v - clamp(along, -6, 6) * 0.12 - Math.abs(along) * 0.02);
-      const impact = lateral + Math.abs(along) * 0.08;
-      hurt(p, damageFor(impact, repeat), impact, lane.dir < 0 ? 'oncoming' : 'side', t, ev);
-    } else {
-      // Front or rear contact: the closing speed is the impact.
-      const ahead = ds > 0;
-      const closing = ahead ? vs - u : u - vs;
-      p.s -= (ahead ? 1 : -1) * (penS + 0.02);
-      if (closing > 0) {
-        const newVs = u - (ahead ? 1 : -1) * closing * 0.25;
-        p.v = Math.max(0, newVs / Math.max(0.3, Math.cos(p.psi)));
-        hurt(p, damageFor(closing, repeat), closing, lane.dir < 0 ? 'head-on' : ahead ? 'rear-end' : 'rear', t, ev);
+    // Contact normal: along the road (front/rear) or across it (side), from us toward them.
+    const alongRoad = penS < penX;
+    const nS = alongRoad ? Math.sign(ds) || 1 : 0, nX = alongRoad ? 0 : Math.sign(dx) || 1;
+    const pen = alongRoad ? penS : penX;
+    const closing = (p.vs - b.vs) * nS + (p.vx - b.vx) * nX;
+    const repeat = t - (p.contacts.get(b.key) || -9) < 0.35;
+    p.contacts.set(b.key, t);
+    p.close.delete(b.key); p.passing.delete(b.key);
+    // Separate: we take our share of the overlap (all of it against rail traffic, which only moves once knocked).
+    const share = b.kind === 'player' ? 0.5 : b.kind === 'traffic' ? 1 : b.m / (b.m + MASS.player);
+    p.s -= nS * (pen * share + 0.01); p.x -= nX * (pen * share + 0.01);
+    if (closing <= 0) continue;
+    const J = (1 + RESTITUTION) * closing / (1 / MASS.player + 1 / b.m);
+    const jS = J * nS, jX = J * nX;
+    p.vs -= jS / MASS.player; p.vx -= jX / MASS.player;
+    // Spin from where the hit lands: a rear-quarter hit from the side turns the car round (a PIT).
+    const cpS = ds / 2, cpX = dx / 2;
+    const torque = (cpS * -jX - cpX * -jS) / MASS.player;
+    p.r = clamp(p.r + torque * 0.35, -3.5, 3.5);
+    p.stun = Math.max(p.stun, Math.min(1, closing / 7));
+    // The other vehicle gets the opposite impulse: traffic leaves its lane.
+    if (b.kind === 'traffic' || b.kind === 'knocked') {
+      const kick = J / b.m;
+      if ((!repeat && kick > 0.6) || kick > 2) {
+        const tq = ((-cpS) * jX - (-cpX) * jS) / b.m;
+        ev.push({ type: 'knock', knock: { key: b.key, t0: t, type: b.type, col: b.col, dir: b.dir,
+          s: b.s, x: b.x, psi: b.psi, vs: b.vs + jS / b.m, vx: b.vx + jX / b.m, r: clamp(b.r + tq * 0.25, -4, 4) } });
       }
     }
-  });
-  if (!p.alive) return;
-  for (const [key, gap] of p.close) {
-    if (!seen.has(key)) { p.close.delete(key); p.nearMisses++; ev.push({ type: 'near', gap }); }
+    const what = b.kind === 'player' ? 'player' : !alongRoad ? (b.dir < 0 ? 'oncoming' : 'side') : b.dir < 0 ? 'head-on' : nS > 0 ? 'rear-end' : 'rear';
+    impactResult(p, mode, b.kind === 'player' ? 'player' : 'traffic', closing, what, t, ev, repeat, nX || 0);
   }
+  if (!p.alive) return;
+  for (const [key, gap] of p.close) if (!seen.has(key)) { p.close.delete(key); p.nearMisses++; ev.push({ type: 'near', gap }); }
+  for (const [key, ps] of p.passing) if (!seen.has(key)) { p.passing.delete(key); ev.push({ type: 'pass', gap: ps.gap, side: ps.side, rel: ps.rel }); }
   if (p.contacts.size > 40) for (const [key, at] of p.contacts) if (t - at > 1) p.contacts.delete(key);
 }

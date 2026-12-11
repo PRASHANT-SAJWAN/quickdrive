@@ -1,7 +1,7 @@
 /* Gapline · js/audio.js
    All sound is synthesised with Web Audio: no files to load.
    Engine and wind follow your speed; the music adds layers as you go faster (kick, bass, hats, claps, arpeggio). */
-let ctx = null, master, sfx, musicBus, engine = null, wind = null, noiseBuf = null, scrapeNode = null;
+let ctx = null, master, sfx, musicBus, engine = null, noiseBuf = null;
 let musicOn = false, step = 0, nextTime = 0, intensity = 0, timer = 0;
 
 export function initAudio() {
@@ -25,68 +25,131 @@ export function setVolumes(sfxVol, musicVol) {
 }
 function noise() { const n = ctx.createBufferSource(); n.buffer = noiseBuf; n.loop = true; return n; }
 
-/* ---------- engine, wind and rail scrape: continuous, driven every frame ---------- */
+/* ---------- car: engine, tyres, road, wind and rail scrape, driven every frame ----------
+   Engine: three detuned oscillators (fundamental, sub-octave, second harmonic) through a soft-clip waveshaper
+   and a throttle-controlled low-pass. RPM follows a six-speed gearbox; each upshift dips the revs,
+   and lifting off at high revs gives a turbo blow-off and a few exhaust crackles. */
+const GEARS = [0, 0.16, 0.3, 0.45, 0.6, 0.78, 1.01];   // top of each gear as a fraction of top speed
+let gearNow = 1, lastGas = 0, crackleUntil = 0;
+function softClip(amount) {
+  const n = 1024, curve = new Float32Array(n);
+  for (let i = 0; i < n; i++) { const x = (i / (n - 1)) * 2 - 1; curve[i] = Math.tanh(x * amount) / Math.tanh(amount); }
+  return curve;
+}
 export function startEngine() {
   if (!ctx || engine) return;
-  const o1 = ctx.createOscillator(), o2 = ctx.createOscillator(), lp = ctx.createBiquadFilter(), g = ctx.createGain();
-  o1.type = 'sawtooth'; o2.type = 'square'; o2.detune.value = -1200 + 7;
-  lp.type = 'lowpass'; lp.frequency.value = 600; lp.Q.value = 3;
-  g.gain.value = 0;
-  o1.connect(lp); o2.connect(lp); lp.connect(g); g.connect(sfx);
-  o1.start(); o2.start();
-  const n = noise(), bp = ctx.createBiquadFilter(), wg = ctx.createGain();
-  bp.type = 'bandpass'; bp.frequency.value = 800; bp.Q.value = 0.6; wg.gain.value = 0;
-  n.connect(bp); bp.connect(wg); wg.connect(sfx); n.start();
-  const sn = noise(), sbp = ctx.createBiquadFilter(), sg = ctx.createGain();
-  sbp.type = 'bandpass'; sbp.frequency.value = 2600; sbp.Q.value = 2; sg.gain.value = 0;
-  sn.connect(sbp); sbp.connect(sg); sg.connect(sfx); sn.start();
-  engine = { o1, o2, lp, g }; wind = { bp, wg }; scrapeNode = { sg };
+  const t = ctx.currentTime;
+  const mk = (type, det) => { const o = ctx.createOscillator(); o.type = type; o.detune.value = det; o.start(t); return o; };
+  const o1 = mk('sawtooth', 0), o2 = mk('square', -1200 + 6), o3 = mk('sawtooth', 1200 - 8);
+  const g1 = ctx.createGain(), g2 = ctx.createGain(), g3 = ctx.createGain();
+  g1.gain.value = 0.5; g2.gain.value = 0.45; g3.gain.value = 0.18;
+  const shaper = ctx.createWaveShaper(); shaper.curve = softClip(2.5); shaper.oversample = '2x';
+  const lp = ctx.createBiquadFilter(); lp.type = 'lowpass'; lp.Q.value = 2.5;
+  const body = ctx.createBiquadFilter(); body.type = 'peaking'; body.frequency.value = 180; body.gain.value = 6; body.Q.value = 1;
+  const g = ctx.createGain(); g.gain.value = 0;
+  o1.connect(g1); o2.connect(g2); o3.connect(g3);
+  for (const x of [g1, g2, g3]) x.connect(shaper);
+  shaper.connect(lp); lp.connect(body); body.connect(g); g.connect(sfx);
+  const loop = (freq, q, type = 'bandpass') => { const n = noise(), f = ctx.createBiquadFilter(), gg = ctx.createGain(); f.type = type; f.frequency.value = freq; f.Q.value = q; gg.gain.value = 0; n.connect(f); f.connect(gg); gg.connect(sfx); n.start(t); return { f, g: gg, n }; };
+  const windN = loop(800, 0.6), scrapeN = loop(2600, 2), tyre = loop(1700, 9), roar = loop(220, 0.8, 'lowpass');
+  engine = { o: [o1, o2, o3], lp, g, wind: windN, scrape: scrapeN, tyre, roar };
 }
 export function stopEngine() {
   if (!engine) return;
-  const t = ctx.currentTime;
-  for (const p of [engine.g.gain, wind.wg.gain, scrapeNode.sg.gain]) p.setTargetAtTime(0, t, 0.05);
-  const e = engine; engine = null;
-  setTimeout(() => { try { e.o1.stop(); e.o2.stop(); } catch (_) { /* already stopped */ } }, 400);
+  const t = ctx.currentTime, e = engine; engine = null;
+  for (const p of [e.g.gain, e.wind.g.gain, e.scrape.g.gain, e.tyre.g.gain, e.roar.g.gain]) p.setTargetAtTime(0, t, 0.05);
+  setTimeout(() => { try { e.o.forEach(o => o.stop()); [e.wind, e.scrape, e.tyre, e.roar].forEach(x => x.n.stop()); } catch (_) { /* already stopped */ } }, 400);
 }
-/* speed01: 0..1 of top speed; gas: 0..1; scrape: 0..1 */
-export function updateEngine(speed01, gas, scrape) {
+/* speed01: 0..1 of top speed; gas 0..1; scrape 0..1; slip 0..1 (tyres sliding) */
+export function updateEngine(speed01, gas, scrape, slip = 0) {
   if (!engine) return;
   const t = ctx.currentTime;
-  // Fake gear changes: pitch climbs within each of five bands.
-  const gear = Math.min(4, Math.floor(speed01 * 5)), inGear = speed01 * 5 - gear;
-  const f = 55 + gear * 9 + inGear * 70;
-  engine.o1.frequency.setTargetAtTime(f, t, 0.03);
-  engine.o2.frequency.setTargetAtTime(f, t, 0.03);
-  engine.lp.frequency.setTargetAtTime(400 + gas * 900 + speed01 * 900, t, 0.05);
-  engine.g.gain.setTargetAtTime(0.06 + gas * 0.07, t, 0.05);
-  wind.wg.gain.setTargetAtTime(speed01 * speed01 * 0.25, t, 0.1);
-  wind.bp.frequency.setTargetAtTime(500 + speed01 * 1500, t, 0.1);
-  scrapeNode.sg.gain.setTargetAtTime(scrape * 0.35, t, 0.02);
+  let g = 1; while (g < GEARS.length - 1 && speed01 > GEARS[g]) g++;
+  if (g > gearNow && gas > 0.3) { engine.g.gain.setTargetAtTime(0.03, t, 0.01); engine.g.gain.setTargetAtTime(0.1, t + 0.09, 0.05); }   // shift cut
+  gearNow = g;
+  const lo = GEARS[g - 1], hi = GEARS[g], inGear = Math.max(0, Math.min(1, (speed01 - lo) / (hi - lo)));
+  const rpm = 0.28 + inGear * 0.68 + (gas > 0 ? 0.04 : 0);                    // 0..1 of the rev range
+  const f = 38 + rpm * 120;
+  engine.o.forEach(o => o.frequency.setTargetAtTime(f, t, 0.025));
+  engine.lp.frequency.setTargetAtTime(350 + gas * 1600 + rpm * 1400, t, 0.04);
+  engine.g.gain.setTargetAtTime(0.055 + gas * 0.06 + rpm * 0.02, t, 0.05);
+  // Lift-off at high revs: blow-off and crackles.
+  if (lastGas > 0.5 && gas < 0.2 && rpm > 0.6) { blowOff(); crackleUntil = t + 0.9; }
+  if (t < crackleUntil && Math.random() < 0.18) crackle();
+  lastGas = gas;
+  engine.wind.g.gain.setTargetAtTime(speed01 * speed01 * 0.22, t, 0.1);
+  engine.wind.f.frequency.setTargetAtTime(500 + speed01 * 1500, t, 0.1);
+  engine.roar.g.gain.setTargetAtTime(speed01 * 0.16, t, 0.1);
+  engine.roar.f.frequency.setTargetAtTime(120 + speed01 * 380, t, 0.1);
+  engine.scrape.g.gain.setTargetAtTime(scrape * 0.35, t, 0.02);
+  engine.tyre.g.gain.setTargetAtTime(Math.min(0.3, slip * slip * 0.35), t, 0.03);
+  engine.tyre.f.frequency.setTargetAtTime(1500 + slip * 600 + Math.random() * 80, t, 0.02);
 }
+export function gear() { return gearNow; }
+function blowOff() {
+  const t = ctx.currentTime, n = noise(), hp = ctx.createBiquadFilter(), g = ctx.createGain();
+  hp.type = 'bandpass'; hp.Q.value = 1.2; hp.frequency.setValueAtTime(3500, t); hp.frequency.exponentialRampToValueAtTime(1200, t + 0.35);
+  g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(0.12, t + 0.02); g.gain.exponentialRampToValueAtTime(0.0001, t + 0.38);
+  n.connect(hp); hp.connect(g); g.connect(sfx); n.start(t); n.stop(t + 0.4);
+}
+function crackle() {
+  const t = ctx.currentTime, n = noise(), bp = ctx.createBiquadFilter(), g = ctx.createGain();
+  bp.type = 'bandpass'; bp.frequency.value = 400 + Math.random() * 900; bp.Q.value = 3;
+  g.gain.setValueAtTime(0.25 + Math.random() * 0.2, t); g.gain.exponentialRampToValueAtTime(0.0001, t + 0.04);
+  n.connect(bp); bp.connect(g); g.connect(sfx); n.start(t); n.stop(t + 0.05);
+}
+function panned(pan) { const p = ctx.createStereoPanner ? ctx.createStereoPanner() : null; if (p) { p.pan.value = Math.max(-1, Math.min(1, pan)); p.connect(sfx); return p; } return sfx; }
 
-/* ---------- one-shots ---------- */
-export function crash() {
+/* ---------- impacts ---------- */
+/* Metal impact, scaled by strength (0..1). side: -1 left, 1 right, 0 centre. Big hits add breaking glass. */
+export function impact(strength = 0.5, side = 0) {
   if (!ctx) return;
-  const t = ctx.currentTime, n = noise(), lp = ctx.createBiquadFilter(), g = ctx.createGain();
-  lp.type = 'lowpass'; lp.frequency.setValueAtTime(5000, t); lp.frequency.exponentialRampToValueAtTime(200, t + 0.9);
-  g.gain.setValueAtTime(0.9, t); g.gain.exponentialRampToValueAtTime(0.001, t + 1.1);
-  n.connect(lp); lp.connect(g); g.connect(sfx); n.start(t); n.stop(t + 1.2);
+  const t = ctx.currentTime, out = panned(side * 0.6), st = Math.max(0.1, Math.min(1, strength));
+  // low thump
   const o = ctx.createOscillator(), og = ctx.createGain();
-  o.frequency.setValueAtTime(120, t); o.frequency.exponentialRampToValueAtTime(30, t + 0.4);
-  og.gain.setValueAtTime(0.9, t); og.gain.exponentialRampToValueAtTime(0.001, t + 0.5);
-  o.connect(og); og.connect(sfx); o.start(t); o.stop(t + 0.5);
+  o.frequency.setValueAtTime(110, t); o.frequency.exponentialRampToValueAtTime(32, t + 0.25);
+  og.gain.setValueAtTime(0.4 + st * 0.6, t); og.gain.exponentialRampToValueAtTime(0.001, t + 0.3);
+  o.connect(og); og.connect(out); o.start(t); o.stop(t + 0.32);
+  // crunch
+  const n = noise(), bp = ctx.createBiquadFilter(), ng = ctx.createGain();
+  bp.type = 'bandpass'; bp.Q.value = 0.9; bp.frequency.setValueAtTime(2200, t); bp.frequency.exponentialRampToValueAtTime(500, t + 0.3 + st * 0.4);
+  ng.gain.setValueAtTime(0.3 + st * 0.6, t); ng.gain.exponentialRampToValueAtTime(0.001, t + 0.25 + st * 0.5);
+  n.connect(bp); bp.connect(ng); ng.connect(out); n.start(t); n.stop(t + 0.8);
+  // panel ring: inharmonic partials of a struck sheet of metal
+  for (const [f, a] of [[233, 1], [347, 0.7], [521, 0.5], [796, 0.35]]) {
+    const m = ctx.createOscillator(), mg = ctx.createGain();
+    m.type = 'triangle'; m.frequency.value = f * (0.9 + Math.random() * 0.2);
+    mg.gain.setValueAtTime(0.05 * a * (0.4 + st), t); mg.gain.exponentialRampToValueAtTime(0.0001, t + 0.3 + st * 0.6);
+    m.connect(mg); mg.connect(out); m.start(t); m.stop(t + 1);
+  }
+  // breaking glass on big hits
+  if (st > 0.6) for (let i = 0; i < 9; i++) {
+    const at = t + 0.03 + Math.random() * 0.35, m = ctx.createOscillator(), mg = ctx.createGain();
+    m.type = 'sine'; m.frequency.value = 2500 + Math.random() * 4500;
+    mg.gain.setValueAtTime(0.0001, at); mg.gain.exponentialRampToValueAtTime(0.05, at + 0.003); mg.gain.exponentialRampToValueAtTime(0.0001, at + 0.12);
+    m.connect(mg); mg.connect(out); m.start(at); m.stop(at + 0.15);
+  }
 }
-export function bump(strength = 0.5) {
+export function crash() { impact(1, 0); }
+export function bump(strength = 0.5, side = 0) { impact(strength * 0.7, side); }
+/* A vehicle rushing past. gap: metres of clearance; side: -1/1; rel: relative speed (m/s). Pitch drops as it passes. */
+export function passBy(gap, side, rel) {
   if (!ctx) return;
-  const t = ctx.currentTime, n = noise(), lp = ctx.createBiquadFilter(), g = ctx.createGain();
-  lp.type = 'lowpass'; lp.frequency.setValueAtTime(900 + strength * 2500, t); lp.frequency.exponentialRampToValueAtTime(150, t + 0.25);
-  g.gain.setValueAtTime(0.25 + strength * 0.5, t); g.gain.exponentialRampToValueAtTime(0.001, t + 0.3);
-  n.connect(lp); lp.connect(g); g.connect(sfx); n.start(t); n.stop(t + 0.32);
-  const o = ctx.createOscillator(), og = ctx.createGain();
-  o.frequency.setValueAtTime(90, t); o.frequency.exponentialRampToValueAtTime(40, t + 0.15);
-  og.gain.setValueAtTime(0.3 + strength * 0.4, t); og.gain.exponentialRampToValueAtTime(0.001, t + 0.18);
-  o.connect(og); og.connect(sfx); o.start(t); o.stop(t + 0.2);
+  const t = ctx.currentTime, vol = Math.min(0.4, (rel / 40) * (1 - gap / 4)) ;
+  if (vol < 0.02) return;
+  const n = noise(), bp = ctx.createBiquadFilter(), g = ctx.createGain(), out = panned(side * 0.85);
+  bp.type = 'bandpass'; bp.Q.value = 2;
+  bp.frequency.setValueAtTime(900 + rel * 25, t); bp.frequency.exponentialRampToValueAtTime(250 + rel * 6, t + 0.45);
+  g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(vol, t + 0.06); g.gain.exponentialRampToValueAtTime(0.0001, t + 0.5);
+  n.connect(bp); bp.connect(g); g.connect(out); n.start(t); n.stop(t + 0.55);
+}
+/* Traffic leaning on the horn as you squeeze past: falls in pitch like it is going by. */
+export function trafficHorn(side = 0) {
+  if (!ctx) return;
+  const t = ctx.currentTime, g = ctx.createGain(), out = panned(side * 0.7), base = 300 + Math.random() * 120;
+  g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(0.09, t + 0.02); g.gain.setValueAtTime(0.09, t + 0.35); g.gain.exponentialRampToValueAtTime(0.0001, t + 0.6);
+  g.connect(out);
+  for (const k of [1, 1.26]) { const o = ctx.createOscillator(); o.type = 'square'; o.frequency.setValueAtTime(base * k * 1.06, t); o.frequency.linearRampToValueAtTime(base * k * 0.92, t + 0.6); o.connect(g); o.start(t); o.stop(t + 0.62); }
 }
 export function whoosh(strength = 1) {
   if (!ctx) return;

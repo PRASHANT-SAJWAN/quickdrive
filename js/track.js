@@ -34,6 +34,9 @@ const BASE_TRACKS = [
   { id: 'canyon', name: 'Canyon Two-Way', theme: 'canyon', seed: 'canyon-1', length: 5000,
     same: 2, onc: 2, laneV: [27, 21], oncV: [26, 22], truckLanes: 1, gapMin: 24, gapMax: 120,
     curve: 1.2, hills: 1.0, vmax: 70, blurb: 'Two lanes each way through red rock. Overtake into oncoming traffic.' },
+  { id: 'underpass', name: 'Concrete Underpass', theme: 'underpass', seed: 'underpass-1', length: 4000,
+    same: 3, onc: 0, laneV: [32, 27, 22], oncV: [], truckLanes: 2, gapMin: 20, gapMax: 100,
+    curve: 0.5, hills: 0.2, vmax: 76, underpass: true, blurb: 'A city expressway under bridges and through a long tunnel. Fast, tight and loud.' },
   { id: 'pass', name: 'Whiteout Pass', theme: 'alpine', seed: 'pass-1', length: 6000,
     same: 3, onc: 1, laneV: [31, 26, 21], oncV: [25], truckLanes: 2, gapMin: 20, gapMax: 95,
     curve: 1.0, hills: 1.3, vmax: 74, blurb: 'Snowy climbs, blind crests and one lane coming the other way.' },
@@ -46,7 +49,7 @@ function todayKey() {
 /* A new road every day, the same for everyone who plays it that day. */
 function dailyTrack() {
   const key = todayKey(), r = mulberry32(hashStr('daily' + key));
-  const themes = ['sunset', 'neon', 'canyon', 'alpine'];
+  const themes = ['sunset', 'neon', 'canyon', 'alpine', 'underpass'];
   const layouts = [[4, 0], [3, 1], [2, 2], [5, 0], [3, 2]];
   const [same, onc] = layouts[Math.floor(r() * layouts.length)];
   const fast = 30 + Math.round(r() * 8);
@@ -57,6 +60,13 @@ function dailyTrack() {
     gapMin: 18 + Math.round(r() * 6), gapMax: 80 + Math.round(r() * 40), curve: 0.5 + r() * 0.7, hills: r() * 1.2,
     vmax: 70 + Math.round(r() * 8), blurb: 'A new road every day. Same traffic for everyone, until midnight.' };
 }
+/* Traffic density: the gaps between cars are divided by this. 'heavy' is the original spacing. */
+export const DENSITY = { light: 0.5, normal: 0.7, heavy: 1 };
+export const MODES = {
+  classic: { name: 'Crash & stop', blurb: 'Touch any vehicle and your run is over.' },
+  damage: { name: 'Damage', blurb: 'Bumps and swipes cost health; a hard hit or no health ends the run.' },
+  bumper: { name: 'Bumper', blurb: 'Hit anything you like. Impacts slow and spin you, but the run never ends.' },
+};
 export function trackList() { return [...BASE_TRACKS, dailyTrack()]; }
 export function trackById(id) { return trackList().find(t => t.id === id) || BASE_TRACKS[0]; }
 
@@ -92,7 +102,8 @@ export function buildTrack(def) {
     const onc = i < def.onc, dir = onc ? -1 : 1;
     const v = onc ? def.oncV[i] : def.laneV[i - def.onc];
     const allowTruck = onc || i >= nl - def.truckLanes;
-    const gmin = def.gapMin * (onc ? 1.5 : 1), gmax = def.gapMax * (onc ? 1.7 : 1);
+    const dens = DENSITY[def.density] || DENSITY.normal;
+    const gmin = def.gapMin * (onc ? 1.5 : 1) / dens, gmax = def.gapMax * (onc ? 1.7 : 1) / dens;
     const sEnd = onc ? L + v * TMAX + 200 : L + 300;
     const s0 = [], type = [], col = [];
     let cursor = 60 + rng() * gmin;   // traffic holds still during the countdown (see main.js)
@@ -108,6 +119,13 @@ export function buildTrack(def) {
 
   const trk = {
     def, L, W, nl, lanes, n, px, py, pz, hd,
+    /* Start grid: one slot per same-direction lane per row, rows 9 m apart behind the line. */
+    gridSlots(count) {
+      const slots = [];
+      const want = count * 2 + (nl - def.onc);   // spare slots, at least a row behind, so the shuffle mixes lanes and rows
+      for (let row = 0; slots.length < want; row++) for (let i = def.onc; i < nl && slots.length < want; i++) slots.push({ s: -row * 9, x: -W / 2 + LANE_W * (i + 0.5) });
+      return slots;
+    },
     halfRoad: W / 2 + SHOULDER,
     startX: -W / 2 + LANE_W * (def.onc + Math.floor(def.same / 2) + 0.5),
     laneX: i => -W / 2 + LANE_W * (i + 0.5),

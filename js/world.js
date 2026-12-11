@@ -17,6 +17,9 @@ export const THEMES = {
   canyon: { skyTop: 0x3c95dc, skyBot: 0xd3ebf4, fog: 0xdbe5e6, fogNear: 160, fogFar: 1100, ground: 0xc4693a, verge: 0xb85d30,
     road: '#45454d', shoulder: '#55524f', line: '#ffffff', center: '#ffcc33', rail: 0xbfbfbf, sun: 0xfff3df, sunI: 2.6,
     hemiSky: 0xc4e6ff, hemiGnd: 0x8a4a2a, hemiI: 1.2, sunDisc: 0xfffbe8, sunSize: 60, scenery: 'rocks', night: false, lamps: 0 },
+  underpass: { skyTop: 0x5b6f8a, skyBot: 0xc9d3dc, fog: 0xb9c3cc, fogNear: 120, fogFar: 800, ground: 0x6c7078, verge: 0x7d8189,
+    road: '#3e4047', shoulder: '#4a4c53', line: '#ffffff', center: '#ffd23f', rail: 0x9da3ad, sun: 0xfff6e8, sunI: 1.6,
+    hemiSky: 0xd5e2f0, hemiGnd: 0x5a5e66, hemiI: 1.4, sunDisc: 0xfffbe8, sunSize: 50, scenery: 'concrete', night: false, lamps: 0xfff0c8 },
   alpine: { skyTop: 0x6fa9de, skyBot: 0xedf5fa, fog: 0xe6eef3, fogNear: 110, fogFar: 800, ground: 0xf3f7fa, verge: 0xe3ebf0,
     road: '#4e5159', shoulder: '#626670', line: '#ffffff', center: '#ffd23f', rail: 0xa8adb5, sun: 0xffffff, sunI: 2.0,
     hemiSky: 0xdfefff, hemiGnd: 0x9aa7b5, hemiI: 1.5, sunDisc: 0xffffff, sunSize: 50, scenery: 'pines', night: false, lamps: 0 },
@@ -247,6 +250,7 @@ export class World {
       g.add(poles, heads);
     }
 
+    this.tunnel = null;
     this.buildScenery(g, th, trk, Wt, rng);
     this.buildGantries(g, trk, Wt, th);
     this.buildSigns(g, trk, Wt);
@@ -305,6 +309,37 @@ export class World {
         this.place(dummy, s, lat, rng() * 6); dummy.position.y -= 6; dummy.scale.set(30 + rng() * 60, 30 + rng() * 70, 30 + rng() * 60); dummy.updateMatrix();
         mesas.setMatrixAt(i, dummy.matrix); c.setHSL(0.035 + rng() * 0.02, 0.5, 0.42 + rng() * 0.1); mesas.setColorAt(i, c);
       });
+    } else if (th.scenery === 'concrete') {
+      // Retaining walls, overpasses every few hundred metres and a long tunnel.
+      const wallMat = new THREE.MeshLambertMaterial({ color: 0x8c9098 });
+      for (const sx of [-1, 1]) g.add(new THREE.Mesh(this.wallRibbon(trk, sx * (Wt / 2 + 3.5), 6.5), wallMat));
+      const bridgeMat = new THREE.MeshLambertMaterial({ color: 0x9a9ea6 }), under = new THREE.MeshLambertMaterial({ color: 0x55585f });
+      const tunnelFrom = trk.L * 0.45, tunnelTo = tunnelFrom + 600;
+      for (let s = 250; s < trk.L + 300; s += 180 + Math.floor(rng() * 160)) {
+        if (s > tunnelFrom - 40 && s < tunnelTo + 40) continue;
+        const b = new THREE.Group();
+        const deck = new THREE.Mesh(new THREE.BoxGeometry(Wt + 12, 1.4, 14), [bridgeMat, bridgeMat, bridgeMat, under, bridgeMat, bridgeMat]);
+        deck.position.y = 7.2; b.add(deck);
+        const parapet = new THREE.Mesh(new THREE.BoxGeometry(Wt + 12, 1, 0.3), bridgeMat);
+        parapet.position.set(0, 8.4, 6.8); b.add(parapet, parapet.clone().translateZ(-13.6));
+        for (const sx of [-1, 1]) for (const z of [-4, 4]) { const col = new THREE.Mesh(new THREE.BoxGeometry(1, 6.6, 1), bridgeMat); col.position.set(sx * (Wt / 2 + 2.2), 3.3, z); b.add(col); }
+        this.place(b, s, 0, rng() * 0.3 - 0.15); b.rotation.x = 0;
+        g.add(b);
+      }
+      // Tunnel: a lit concrete tube with lamps along the ceiling.
+      const tunnelMat = new THREE.MeshLambertMaterial({ color: 0x6b6f77, side: THREE.DoubleSide });
+      g.add(new THREE.Mesh(this.tunnelGeo(trk, Wt, tunnelFrom, tunnelTo), tunnelMat));
+      const lampCount = Math.floor((tunnelTo - tunnelFrom) / 12) * 2;
+      const tl = inst(new THREE.BoxGeometry(0.4, 0.12, 2.2), new THREE.MeshBasicMaterial({ color: 0xffe2a6 }), lampCount);
+      let li = 0;
+      for (let s = tunnelFrom + 6; li < lampCount; s += 12) for (const sx of [-1, 1]) { this.place(dummy, s, sx * (Wt / 2 - 1), 0); dummy.position.y += 6.6; dummy.updateMatrix(); tl.setMatrixAt(li++, dummy.matrix); }
+      this.tunnel = { from: tunnelFrom, to: tunnelTo };
+      const count = Math.floor(len / 30);
+      const blocks = inst(new THREE.BoxGeometry(1, 1, 1).translate(0, 0.5, 0), new THREE.MeshLambertMaterial({ color: 0xffffff }), count);
+      scatter(count, 20, 160, (i, s, lat) => {
+        this.place(dummy, s, lat, 0); dummy.position.y -= 1; dummy.scale.set(10 + rng() * 25, 10 + rng() * 60, 10 + rng() * 25); dummy.updateMatrix();
+        blocks.setMatrixAt(i, dummy.matrix); c.setHSL(0.6, 0.05, 0.45 + rng() * 0.25); blocks.setColorAt(i, c);
+      });
     } else {
       const count = Math.floor(len / 4);
       const tree = inst(mergeGeometries([
@@ -318,6 +353,33 @@ export class World {
         tree.setMatrixAt(i, dummy.matrix);
       });
     }
+  }
+
+  /* A vertical wall following the road at a lateral offset. */
+  wallRibbon(trk, lat, height) {
+    const n = trk.n, pos = new Float32Array(n * 6), idx = [];
+    for (let i = 0; i < n; i++) {
+      const h = trk.hd[i], x = trk.px[i] + Math.cos(h) * lat, z = trk.pz[i] + Math.sin(h) * lat, y = trk.py[i];
+      pos.set([x, y - 1, z, x, y + height, z], i * 6);
+      if (i < n - 1) { const a = i * 2; idx.push(a, a + 1, a + 2, a + 1, a + 3, a + 2); }
+    }
+    const geo = new THREE.BufferGeometry(); geo.setAttribute('position', new THREE.BufferAttribute(pos, 3)); geo.setIndex(idx); geo.computeVertexNormals();
+    return geo;
+  }
+  /* Half-tube tunnel over the road between s0 and s1. */
+  tunnelGeo(trk, Wt, s0, s1) {
+    const seg = 14, R = Wt / 2 + 3, pos = [], idx = [];
+    const i0 = Math.floor((s0 - S_MIN) / STEP), i1 = Math.floor((s1 - S_MIN) / STEP);
+    for (let i = i0; i <= i1; i++) {
+      const h = trk.hd[i], rx = Math.cos(h), rz = Math.sin(h);
+      for (let k = 0; k <= seg; k++) {
+        const a = Math.PI * k / seg, lat = -Math.cos(a) * R, up = Math.sin(a) * 7.2;
+        pos.push(trk.px[i] + rx * lat, trk.py[i] + up - 0.5, trk.pz[i] + rz * lat);
+      }
+      if (i < i1) for (let k = 0; k < seg; k++) { const a = (i - i0) * (seg + 1) + k, b = a + seg + 1; idx.push(a, b, a + 1, a + 1, b, b + 1); }
+    }
+    const geo = new THREE.BufferGeometry(); geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); geo.setIndex(idx); geo.computeVertexNormals();
+    return geo;
   }
 
   buildGantries(g, trk, Wt, th) {
@@ -395,14 +457,26 @@ export class World {
     const trk = this.trk, cam = view.cam;
     // Traffic near the camera.
     const counts = [0, 0, 0];
+    const knocks = view.knocks;
     trk.forEachNear(view.t, cam.s - 90, cam.s + 780, (lane, idx, cs) => {
       const ty = lane.type[idx], c = counts[ty];
-      if (c >= CAP) return;
+      if (c >= CAP || (knocks && knocks.has(lane.i * 100000 + idx))) return;
       this.place(dummy, cs, lane.x, lane.dir > 0 ? 0 : Math.PI, lane.dir);
       const T = this.traffic[ty];
       T.body.setMatrixAt(c, dummy.matrix); T.dark.setMatrixAt(c, dummy.matrix); T.lights.setMatrixAt(c, dummy.matrix);
       T.body.setColorAt(c, this.palette[lane.col[idx]]);
       counts[ty] = c + 1;
+    });
+    // Knocked vehicles: off their lanes, sliding and spinning.
+    if (knocks) knocks.forEachNear(view.t, cam.s - 90, cam.s + 780, trk, (e, q) => {
+      const c = counts[e.type];
+      if (c >= CAP) return;
+      this.place(dummy, q.s, q.x, q.psi, Math.cos(q.psi) >= 0 ? 1 : -1);
+      dummy.position.y -= q.sink * 2.5; dummy.rotation.z = Math.min(0.12, Math.abs(q.r) * 0.04) * Math.sign(q.r); dummy.updateMatrix();
+      const T = this.traffic[e.type];
+      T.body.setMatrixAt(c, dummy.matrix); T.dark.setMatrixAt(c, dummy.matrix); T.lights.setMatrixAt(c, dummy.matrix);
+      T.body.setColorAt(c, this.palette[e.col]);
+      counts[e.type] = c + 1;
     });
     this.traffic.forEach((T, ty) => {
       for (const m of [T.body, T.dark, T.lights]) { m.count = counts[ty]; m.instanceMatrix.needsUpdate = true; }
@@ -429,7 +503,7 @@ export class World {
     const car = this.cockpit;
     this.place(car, cam.s, cam.x, cam.yaw || 0);
     const sp = Math.min(1, (cam.v || 0) / view.vmax);
-    this.rig.update(cam, { ...view.info, speed01: sp }, dt, this.night);
+    this.rig.update(cam, { ...view.info, speed01: sp }, dt, this.night || this.inTunnel);
     let shakeX = 0, shakeY = 0, roll = -(cam.steer || 0) * 0.025 * sp;
     if (cam.crashAge !== undefined && cam.crashAge < 1.2) {
       const a = 1 - cam.crashAge / 1.2;
@@ -445,6 +519,12 @@ export class World {
     const fov = this.baseFov + 16 * sp * sp;
     if (Math.abs(this.camera.fov - fov) > 0.05) { this.camera.fov += (fov - this.camera.fov) * Math.min(1, dt * 4); this.camera.updateProjectionMatrix(); }
 
+    // Inside the tunnel: darker, with the headlights on.
+    const inTunnel = this.tunnel && cam.s > this.tunnel.from && cam.s < this.tunnel.to;
+    const dim = inTunnel ? 0.35 : 1;
+    this.hemi.intensity += (this.theme.hemiI * dim - this.hemi.intensity) * Math.min(1, dt * 4);
+    this.sun.intensity += (this.theme.sunI * (inTunnel ? 0.05 : 1) - this.sun.intensity) * Math.min(1, dt * 4);
+    this.inTunnel = inTunnel;
     this.sky.position.copy(car.position);
     this.ground.position.x = car.position.x; this.ground.position.z = car.position.z;
     this.rig.renderMirror(this.scene);

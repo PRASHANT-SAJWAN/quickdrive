@@ -6,8 +6,43 @@ const keys = new Set();
 const pressed = new Set();   // keys that went down since the last frame
 let kbSteer = 0, lastDevice = 'keys';
 
+/* Key bindings: each action has a main key (rebindable, kept in localStorage) plus fixed extras such as the arrows. */
+export const ACTIONS = {
+  gas: { label: 'Accelerate', def: 'KeyW', extra: ['ArrowUp'] },
+  brake: { label: 'Brake / reverse', def: 'KeyS', extra: ['ArrowDown'] },
+  left: { label: 'Steer left', def: 'KeyA', extra: ['ArrowLeft'] },
+  right: { label: 'Steer right', def: 'KeyD', extra: ['ArrowRight'] },
+  honk: { label: 'Horn', def: 'KeyH', extra: [] },
+  flash: { label: 'Flash headlights', def: 'KeyF', extra: [] },
+  spray: { label: 'Washer spray (passenger)', def: 'KeyG', extra: [] },
+  retry: { label: 'Retry (solo)', def: 'KeyR', extra: [] },
+};
+const BIND_KEY = 'gapline-keys';
+let binds = {};
+try { binds = JSON.parse(localStorage.getItem(BIND_KEY) || '{}') || {}; } catch (_) { binds = {}; }
+export function keyFor(action) { return binds[action] || ACTIONS[action].def; }
+export function setKey(action, code) {
+  for (const a in ACTIONS) if (a !== action && keyFor(a) === code) binds[a] = keyFor(action);   // swap on conflict
+  binds[action] = code;
+  try { localStorage.setItem(BIND_KEY, JSON.stringify(binds)); } catch (_) { /* private mode */ }
+}
+export function resetKeys() { binds = {}; try { localStorage.removeItem(BIND_KEY); } catch (_) { /* private mode */ } }
+const codesFor = a => [keyFor(a), ...ACTIONS[a].extra];
+export function actionDown(a) { return codesFor(a).some(c => keys.has(c)); }
+export function actionPressed(a) { return codesFor(a).some(c => pressed.has(c)); }
+const ARROWS = { ArrowUp: '↑', ArrowDown: '↓', ArrowLeft: '←', ArrowRight: '→' };
+export function keyName(code) { return ARROWS[code] || code.replace(/^Key/, '').replace(/^Digit/, '').replace(/^Numpad/, 'Num ') || code; }
+/* While set, the next key press goes to this callback instead of the game (used by the rebinding screen). */
+let capture = null;
+export function captureKey(cb) { capture = cb; }
+
 addEventListener('keydown', e => {
-  if (e.target && /INPUT|SELECT|TEXTAREA/.test(e.target.tagName)) return;
+  if (capture) { e.preventDefault(); const cb = capture; capture = null; cb(e.code === 'Escape' ? null : e.code); return; }
+  // Typing into a visible text field or dropdown is not driving. A hidden one that kept focus after its menu
+  // closed must not swallow keys (that is what made W seem dead after using the lobby or settings).
+  const el = e.target;
+  if (el && /INPUT|SELECT|TEXTAREA/.test(el.tagName) && el.offsetParent !== null && !(el.type === 'checkbox' || el.type === 'range')) return;
+  if (el && el.blur && el !== document.body && el.offsetParent === null) el.blur();
   if (!keys.has(e.code)) pressed.add(e.code);
   keys.add(e.code);
   if (['Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Tab'].includes(e.code)) e.preventDefault();
@@ -45,14 +80,15 @@ function padState(pedals) {
 
 /* settings.steerSpeed: how fast the keys turn the wheel (0.5 to 2). */
 export function readInput(settings, dt) {
-  const left = down('KeyA', 'ArrowLeft'), right = down('KeyD', 'ArrowRight');
+  const left = actionDown('left'), right = actionDown('right');
   const target = (right ? 1 : 0) - (left ? 1 : 0);
   const sp = settings.steerSpeed || 1;
-  const rate = target === 0 ? 4.5 : (kbSteer !== 0 && Math.sign(target) !== Math.sign(kbSteer) ? 6 : 2.2 * sp);
+  // Faster wheel than before: about 0.3 s to full lock, quicker back to centre and when reversing.
+  const rate = target === 0 ? 7 : (kbSteer !== 0 && Math.sign(target) !== Math.sign(kbSteer) ? 9 : 3.4 * sp);
   kbSteer += Math.max(-rate * dt, Math.min(rate * dt, target - kbSteer));
   if (left || right) lastDevice = 'keys';
 
-  let gas = down('KeyW', 'ArrowUp', 'Space') ? 1 : 0, brake = down('KeyS', 'ArrowDown') ? 1 : 0;
+  let gas = actionDown('gas') || down('Space') ? 1 : 0, brake = actionDown('brake') ? 1 : 0;
   const pad = padState(settings.pedals);
   if (pad) {
     if (pad.steer) lastDevice = 'pad';

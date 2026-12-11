@@ -108,3 +108,10 @@ input[type=checkbox] { width: 20px; height: 20px; accent-color: var(--accent); }
   mask-image: radial-gradient(ellipse at 50% 46%, transparent 32%, rgba(0, 0, 0, 0.55) 55%, #000 80%); }
 #glare { position: fixed; inset: 0; pointer-events: none; z-index: 4; opacity: 0;
   background: radial-gradient(ellipse 30% 22% at 50% 8%, rgba(255, 250, 225, 0.95), rgba(255, 250, 225, 0) 100%); }
+
+/* Controls rebinding */
+.keybtn { min-width: 120px; padding: 4px 10px; font: inherit; font-weight: 700; }
+#set-keys .field { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+h3.sub { margin: 14px 0 6px; font-size: 14px; letter-spacing: .08em; text-transform: uppercase; opacity: .7; }
+button.small { font-size: 12px; padding: 4px 10px; margin-top: 6px; }
+#s-solo .row { display: flex; gap: 10px; margin-bottom: 4px; }
