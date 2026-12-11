@@ -1,0 +1,168 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Gapline</title>
+<link rel="stylesheet" href="css/game.css">
+<script type="importmap">{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+} }</script>
+</head>
+<body>
+<canvas id="view"></canvas>
+<div id="flash"></div>
+<div id="damage"></div>
+<div id="wind"></div>
+<div id="glare"></div>
+
+<!-- In-race display -->
+<div id="hud" hidden>
+  <div id="hud-bar"><div id="hud-bar-fill"></div><div id="hud-marks"></div><span class="flag">🏁</span></div>
+  <div id="hud-left"><div id="hud-time">0:00.00</div><div id="hud-delta"></div>
+    <div id="hud-hp"><span>CAR</span><div class="hp-bar"><div id="hud-hp-fill"></div></div><b id="hud-hp-num">100</b></div></div>
+  <div id="hud-right"><div id="hud-pos"></div><div id="hud-near"></div></div>
+  <div id="hud-center"></div>
+  <div id="hud-sub"></div>
+  <div id="hud-feed"></div>
+  <div id="hud-bottom">
+    <div id="hud-speed"><b id="hud-kmh">0</b><small>km/h</small></div>
+    <div id="hud-steer"><i></i></div>
+  </div>
+  <div id="hud-spec"></div>
+</div>
+
+<div id="menu">
+  <!-- Title -->
+  <section id="s-title" class="screen">
+    <h1 class="logo">GAP<span>LINE</span></h1>
+    <p class="tag">Hold the gas. Thread the traffic. Keep the car in one piece.</p>
+    <div class="col">
+      <button data-go="s-solo" class="big">Solo time trial</button>
+      <button data-go="s-online" class="big">Online race</button>
+      <button data-go="s-help">How to play</button>
+      <button data-go="s-settings">Settings</button>
+    </div>
+    <p class="foot">Up to 12 players, peer to peer. The traffic is identical on every run of a track.</p>
+  </section>
+
+  <!-- Solo track picker -->
+  <section id="s-solo" class="screen" hidden>
+    <h2>Pick a road</h2>
+    <div id="solo-tracks" class="cards"></div>
+    <button data-go="s-title" class="back">Back</button>
+  </section>
+
+  <!-- Online: name, colour, create or join -->
+  <section id="s-online" class="screen" hidden>
+    <h2>Online race</h2>
+    <label class="field">Your name <input id="on-name" maxlength="14" placeholder="Player"></label>
+    <div class="field">Car colour <div id="on-colors" class="swatches"></div></div>
+    <div class="row">
+      <button id="on-create" class="big">Create room</button>
+    </div>
+    <div class="row">
+      <input id="on-code" maxlength="5" placeholder="CODE" autocomplete="off" spellcheck="false">
+      <button id="on-join" class="big">Join</button>
+    </div>
+    <p id="on-status" class="status"></p>
+    <button data-go="s-title" class="back">Back</button>
+  </section>
+
+  <!-- Lobby -->
+  <section id="s-lobby" class="screen" hidden>
+    <h2>Room <span id="lb-code" class="code"></span></h2>
+    <div class="row"><button id="lb-copy">Copy invite link</button><span id="lb-copied" class="status"></span></div>
+    <div class="lobby">
+      <ul id="lb-roster" class="roster"></ul>
+      <div class="lb-side">
+        <label class="field">Road <select id="lb-track"></select></label>
+        <p id="lb-blurb" class="blurb"></p>
+        <label class="field">Ride as passenger (don't drive) <input id="lb-passenger" type="checkbox"></label>
+        <button id="lb-start" class="big">Start race</button>
+        <p id="lb-wait" class="status">Waiting for the host to start…</p>
+      </div>
+    </div>
+    <p id="lb-status" class="status"></p>
+    <button id="lb-leave" class="back">Leave room</button>
+  </section>
+
+  <!-- Online results -->
+  <section id="s-results" class="screen" hidden>
+    <h2>Results <span id="rs-track" class="sub"></span></h2>
+    <table id="rs-table" class="results"></table>
+    <div class="row">
+      <button id="rs-next" class="big">Next race</button>
+      <button id="rs-lobby">Back to lobby</button>
+    </div>
+  </section>
+
+  <!-- Help -->
+  <section id="s-help" class="screen" hidden>
+    <h2>How to play</h2>
+    <div class="help">
+      <p>Your car is faster than everything else on the road. Hold the gas and steer through the gaps. Steering is free: you turn the wheel and the car keeps its heading, so nothing lines you up with a lane, and in a bend you have to steer to stay on the road.</p>
+      <p><b>Damage:</b> side swipes, light bumps and hitting the rails cost health and knock you about, but you keep driving. A hard impact wrecks the car and ends your run: rear-ending traffic with a big speed difference, a head-on with an oncoming car, or running out of health.</p>
+      <p>Traffic is the same on every run of a road, so you can learn where the gaps open. Each lane moves at its own speed: the left lanes are faster, the right lanes slower, and oncoming lanes come straight at you.</p>
+      <p><b>Online:</b> everyone drives the same road in the same traffic, and players pass through each other. First across the line wins. If nobody finishes, whoever got furthest wins. Wreck your car and you ride along in another player's passenger seat. From there you can honk, flash the headlights at the car ahead, or hang your arm out of the window and spray washer fluid onto the windscreen of the car behind; their wipers need a few sweeps to clear it. You can also join a room as a passenger and only ride along.</p>
+      <table class="keys">
+        <tr><td>Gas</td><td>W, ↑ or Space</td></tr>
+        <tr><td>Brake</td><td>S or ↓</td></tr>
+        <tr><td>Steer</td><td>A/D or ←/→ (the wheel turns while you hold them and recentres when you let go)</td></tr>
+        <tr><td>Gamepad or wheel</td><td>Left stick or wheel to steer, RT gas, LT brake. Wheel pedals: pick the axes in Settings.</td></tr>
+        <tr><td>Restart (solo)</td><td>R</td></tr>
+        <tr><td>Horn</td><td>H</td></tr>
+        <tr><td>Flash headlights</td><td>F (the driver ahead sees it in the mirror)</td></tr>
+        <tr><td>Washer spray (passenger)</td><td>G: your arm goes out of the window and sprays the windscreen of the car behind</td></tr>
+        <tr><td>Change car you ride in</td><td>Tab or ←/→ after crashing</td></tr>
+        <tr><td>Pause or menu</td><td>Esc</td></tr>
+      </table>
+    </div>
+    <button data-go="s-title" class="back">Back</button>
+  </section>
+
+  <!-- Settings -->
+  <section id="s-settings" class="screen" hidden>
+    <h2>Settings</h2>
+    <div class="settings">
+      <label class="field">Steering speed (keys) <input id="set-steerspeed" type="range" min="0.5" max="2" step="0.05"></label>
+      <label class="field">Gamepad or wheel pedals
+        <select id="set-pedals">
+          <option value="triggers">Gamepad triggers (RT gas, LT brake)</option>
+          <option value="axes12">Wheel: gas axis 1, brake axis 2</option>
+          <option value="axes25">Wheel: gas axis 2, brake axis 5</option>
+          <option value="axis1split">Wheel: combined pedals on axis 1</option>
+        </select></label>
+      <label class="field">Field of view <input id="set-fov" type="range" min="60" max="95" step="1"></label>
+      <label class="field">Effects volume <input id="set-sfx" type="range" min="0" max="1" step="0.05"></label>
+      <label class="field">Music volume <input id="set-music" type="range" min="0" max="1" step="0.05"></label>
+      <label class="field">Show ghost of your best run <input id="set-ghost" type="checkbox"></label>
+    </div>
+    <button data-go="s-title" class="back">Back</button>
+  </section>
+
+  <!-- Solo pause -->
+  <section id="s-pause" class="screen" hidden>
+    <h2>Paused</h2>
+    <div class="col">
+      <button id="ps-resume" class="big">Resume</button>
+      <button id="ps-restart">Restart (R)</button>
+      <button id="ps-quit">Quit to menu</button>
+    </div>
+  </section>
+
+  <!-- Online in-race menu -->
+  <section id="s-netpause" class="screen" hidden>
+    <h2>Race menu</h2>
+    <p class="status">The race keeps going while this is open.</p>
+    <div class="col">
+      <button id="np-resume" class="big">Back to the race</button>
+      <button id="np-leave">Leave room</button>
+    </div>
+  </section>
+</div>
+
+<script type="module" src="js/main.js"></script>
+</body>
+</html>
